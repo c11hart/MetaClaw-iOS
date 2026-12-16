@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>ClawLensSiteHost</key>
+	<string>$(CLAWLENS_SITE_HOST)</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -19,10 +21,14 @@
 	<array>
 		<string>fb-viewapp</string>
 	</array>
+	<key>ClawLensRegistrationMode</key>
+	<string>$(META_REGISTRATION_MODE)</string>
+	<key>ClawLensUniversalLinkHost</key>
+	<string>$(META_UNIVERSAL_LINK_HOST)</string>
 	<key>MWDAT</key>
 	<dict>
 		<key>AppLinkURLScheme</key>
-		<string>$(PRODUCT_BUNDLE_IDENTIFIER)://</string>
+		<string>$(META_CALLBACK_URL)</string>
 		<key>MetaAppID</key>
 		<string>$(META_APP_ID)</string>
 		<key>ClientToken</key>

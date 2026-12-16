@@ -76,7 +76,60 @@ final class AppSettings {
     /// may use its own rows as context. This identifier contains no secret.
     private(set) var gatewaySessionID: UUID
 
+    /// Only an explicit approval of the current disclosure is valid. No
+    /// credentials, chat text or images are kept in this local receipt.
+    struct SharingScope: Codable, Identifiable, Equatable {
+        let id: UUID
+        let address: String
+        let model: String
+    }
+
+    struct SharingReceipt: Codable {
+        let scope: SharingScope
+        let version: Int
+        let approvedAt: Date
+    }
+
+    static let sharingVersion = 1
+    private(set) var sharingReceipt: SharingReceipt?
+    static let reviewSharingNotice = "Review AI sharing in Settings → Connections before connecting."
+
+    var sharingScope: SharingScope? {
+        let address = gatewayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard OpenClawService.gatewayEndpoint(address, chat: false) != nil else { return nil }
+        return SharingScope(id: gatewaySessionID, address: address, model: chatModelRef)
+    }
+
+    var hasGatewayConsent: Bool {
+        guard let receipt = sharingReceipt else { return false }
+        return receipt.version == Self.sharingVersion && receipt.scope == sharingScope
+    }
+
+    var sharingNeedsReview: Bool {
+        !gatewayAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasGatewayConsent
+    }
+
+    @discardableResult
+    func approveSharing(for reviewed: SharingScope) -> Bool {
+        guard reviewed == sharingScope else { return false }
+        // A new grant cannot replay any unapproved questions or restore an
+        // earlier session's automatic photo or device-action switches.
+        startNewGatewaySession()
+        guard let scope = sharingScope else { return false }
+        let receipt = SharingReceipt(scope: scope, version: Self.sharingVersion, approvedAt: Date())
+        guard let data = try? JSONEncoder().encode(receipt) else { return false }
+        store.set(data, forKey: "gatewaySharingReceipt")
+        sharingReceipt = receipt
+        return true
+    }
+
+    func revokeSharing() {
+        startNewGatewaySession()
+    }
+
     private func startNewGatewaySession() {
+        sharingReceipt = nil
+        store.removeObject(forKey: "gatewaySharingReceipt")
         gatewaySessionID = UUID()
         store.set(gatewaySessionID.uuidString, forKey: "gatewaySessionID")
         voicePhotosEnabled = false
@@ -195,7 +248,13 @@ final class AppSettings {
     }
 
     var modelName: String {
-        didSet { store.set(modelName, forKey: "modelName") }
+        didSet {
+            if modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+                != oldValue.trimmingCharacters(in: .whitespacesAndNewlines) {
+                startNewGatewaySession()
+            }
+            store.set(modelName, forKey: "modelName")
+        }
     }
 
     /// The model ref a chat request names: the Model field, trimmed, or the
@@ -230,8 +289,24 @@ final class AppSettings {
         didSet { store.set(elevenLabsVoiceID, forKey: "elevenLabsVoiceID") }
     }
 
+    // A pre-disclosure voice preference alone cannot authorize sending text.
+    static let elevenLabsConsentVersion = 1
+    private(set) var elevenLabsApprovedAt: Date?
     var useElevenLabs: Bool {
-        didSet { store.set(useElevenLabs, forKey: "useElevenLabs") }
+        get { elevenLabsApprovedAt != nil }
+        set {
+            store.removeObject(forKey: "useElevenLabs")
+            if newValue {
+                let approvedAt = Date()
+                store.set(approvedAt, forKey: "elevenLabsApprovedAt")
+                store.set(Self.elevenLabsConsentVersion, forKey: "elevenLabsConsentVersion")
+                elevenLabsApprovedAt = approvedAt
+            } else {
+                store.removeObject(forKey: "elevenLabsConsentVersion")
+                store.removeObject(forKey: "elevenLabsApprovedAt")
+                elevenLabsApprovedAt = nil
+            }
+        }
     }
 
     var elevenLabsIsConfigured: Bool {
@@ -406,7 +481,8 @@ final class AppSettings {
             self.elevenLabsAPIKey = Self.loadFromKeychain(key: "elevenLabsAPIKey") ?? ""
         }
         self.elevenLabsVoiceID = defaults.string(forKey: "elevenLabsVoiceID") ?? ""
-        self.useElevenLabs = defaults.bool(forKey: "useElevenLabs")
+        self.elevenLabsApprovedAt = defaults.integer(forKey: "elevenLabsConsentVersion") == Self.elevenLabsConsentVersion
+            ? defaults.object(forKey: "elevenLabsApprovedAt") as? Date : nil
 
         // Per-element decode — see LenientConnection.
         if let data = defaults.data(forKey: "savedConnections"),
@@ -414,6 +490,12 @@ final class AppSettings {
             self.savedConnections = saved.compactMap(\.connection)
         } else {
             self.savedConnections = []
+        }
+
+        if let saved = defaults.data(forKey: "gatewaySharingReceipt"),
+           let receipt = try? JSONDecoder().decode(SharingReceipt.self, from: saved),
+           receipt.version == Self.sharingVersion, receipt.scope == sharingScope {
+            self.sharingReceipt = receipt
         }
     }
 
@@ -616,11 +698,15 @@ final class AppSettings {
     }
 
     static func defaultSystemPrompt(for name: String) -> String {
+        #if CLAWLENS_PHONE
+        "You are \(name), an AI assistant on iPhone. Keep answers brief, direct and easy to hear aloud."
+        #else
         """
         You are \(name), an AI assistant accessed through Meta smart glasses. Be concise and helpful. The user may share images from their glasses camera.
 
         Keep responses short and conversational — the user is wearing smart glasses and likely on the go. Prefer brief, direct answers. When describing something visual, be vivid but concise.
         """
+        #endif
     }
 
     /// The action grammar is offered only after opt-in. ConversationManager

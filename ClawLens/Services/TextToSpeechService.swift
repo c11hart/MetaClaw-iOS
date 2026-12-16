@@ -34,9 +34,9 @@ final class TextToSpeechService: NSObject, AVSpeechSynthesizerDelegate {
 
         // The system voice strands a continuation on an interruption exactly the
         // way the ElevenLabs player does, and this is the engine that matters
-        // most: `useElevenLabs` is read with `defaults.bool(forKey:)`, so it is
-        // false out of the box and the system voice is what a fresh install
-        // speaks with. Siri, an alarm or a declined call stops the synthesizer,
+        // most. The system voice is the default until the user explicitly
+        // allows ElevenLabs to receive text and configures it.
+        // Siri, an alarm or a declined call stops the synthesizer,
         // and neither `didFinish` nor `didCancel` is documented to fire for it —
         // so `speakWithSystemVoice` was left awaiting a continuation nobody would
         // resume. `speak` never returned, and since a turn awaits it,

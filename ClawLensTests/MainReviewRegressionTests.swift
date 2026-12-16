@@ -45,6 +45,8 @@ struct MainReviewGatewayTests {
     @Test func cancelledDialClosesItsOwnedSocketInsteadOfLeavingConnecting() async throws {
         let settings = ReviewFixture.settings()
         settings.gatewayAddress = "wss://cancel-dial.example"
+        let scope = try #require(settings.sharingScope)
+        try #require(settings.approveSharing(for: scope))
         let service = OpenClawService(settings: settings)
         defer { service.disconnect() }
         var dial: CheckedContinuation<Bool, Never>?
@@ -65,6 +67,8 @@ struct MainReviewGatewayTests {
     @Test func cancelledChallengeCannotSendCredentialsOrLeaveConnecting() async throws {
         let settings = ReviewFixture.settings()
         settings.gatewayAddress = "wss://cancel-challenge.example"
+        let scope = try #require(settings.sharingScope)
+        try #require(settings.approveSharing(for: scope))
         let service = OpenClawService(settings: settings)
         defer { service.disconnect() }
         service.openSocketForTesting = { _ in true }
@@ -86,6 +90,8 @@ struct MainReviewGatewayTests {
     @Test func abandonedHandshakeDelegateCallbacksCannotOverwriteTheAttemptFailure() async throws {
         let settings = ReviewFixture.settings()
         settings.gatewayAddress = "wss://abandoned-handshake.example"
+        let scope = try #require(settings.sharingScope)
+        try #require(settings.approveSharing(for: scope))
         let service = OpenClawService(settings: settings)
         defer { service.disconnect() }
         var socket: URLSessionWebSocketTask?
@@ -124,6 +130,8 @@ struct MainReviewGatewayTests {
         let settings = ReviewFixture.settings()
         settings.gatewayAddress = "wss://first.example"
         settings.gatewayToken = "first-secret"
+        let scope = try #require(settings.sharingScope)
+        try #require(settings.approveSharing(for: scope))
         let service = OpenClawService(settings: settings)
         defer { service.disconnect() }
         service.openSocketForTesting = { _ in true }
@@ -150,6 +158,8 @@ struct MainReviewGatewayTests {
         let settings = ReviewFixture.settings()
         settings.gatewayAddress = "wss://replace-\(UUID().uuidString).example"
         settings.gatewayToken = "replacement-secret"
+        let scope = try #require(settings.sharingScope)
+        try #require(settings.approveSharing(for: scope))
         let service = OpenClawService(settings: settings)
         defer { service.disconnect(); service.setDeviceToken(nil, for: settings.gatewayAddress) }
         service.openSocketForTesting = { _ in true }

@@ -1,0 +1,11 @@
+Getting started
+You need an OpenClaw gateway you trust. In Settings → Connections enter its HTTPS base address and bearer token. Leave Model blank to use the gateway default. Check the destination, then select Review sharing & connect. You can decline and explore the app offline.
+
+Connection problems
+If a pairing request appears, ask the gateway administrator to approve your device. If pairing works but messages fail, check that the gateway accepts Chat Completions requests and the selected model is available. Use the base address without the chat endpoint or credentials in the URL.
+
+Voice and audio
+Enable microphone and speech access in iOS Settings. Confirm the audio route, then try a short question. Switch off ElevenLabs to try the iOS voice. Hands-free mode needs a clear wake word and can increase battery use.
+
+Privacy and help
+Stop sharing in Settings → Connections to disconnect. Contact your gateway administrator about account access or remote data deletion. For an app issue, include the app and iOS versions and steps to reproduce it using sample data. Keep tokens, transcripts, private addresses, identifiable photos and device logs out of public reports.

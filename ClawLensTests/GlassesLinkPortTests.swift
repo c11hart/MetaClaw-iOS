@@ -34,14 +34,94 @@ struct GlassesBundleRequirementTests {
         #expect(protocols?.contains("com.meta.ar.wearable") != true)
     }
 
-    @Test("Meta AI and iOS both use this build’s bundle identifier for callbacks")
-    func thisBuildOwnsItsURLScheme() throws {
-        let scheme = try #require(Bundle.main.bundleIdentifier)
-        let urlTypes = try #require(Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]])
-        let schemes = urlTypes.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
-        let sdk = try #require(Bundle.main.object(forInfoDictionaryKey: "MWDAT") as? [String: Any])
-        #expect(schemes.contains(scheme))
-        #expect(sdk["AppLinkURLScheme"] as? String == "\(scheme)://")
+    @Test("The built app declares a complete Meta callback for the selected mode")
+    func thisBuildOwnsItsCallback() throws {
+        let callback = try #require(WearablesCallback.current)
+        let mode = try #require(Bundle.main.object(forInfoDictionaryKey: "ClawLensRegistrationMode") as? String)
+        if mode == "developer" {
+            let scheme = try #require(Bundle.main.bundleIdentifier)
+            let urlTypes = try #require(Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]])
+            let schemes = urlTypes.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+            #expect(schemes.contains(scheme))
+            #expect(callback.endpoint == "\(scheme)://")
+        } else {
+            let host = try #require(Bundle.main.object(forInfoDictionaryKey: "ClawLensUniversalLinkHost") as? String)
+            #expect(mode == "production")
+            #expect(callback.endpoint == "https://\(host)/wearables")
+        }
+    }
+
+    private func productionInfo(host: String = "example.org") -> [String: Any] {
+        [
+            "CFBundleIdentifier": "org.example.ClawLens",
+            "ClawLensRegistrationMode": "production",
+            "ClawLensUniversalLinkHost": host,
+            "MWDAT": [
+                "AppLinkURLScheme": "https://\(host)/wearables",
+                "MetaAppID": "1", "ClientToken": "test", "TeamID": "test"
+            ]
+        ]
+    }
+
+    @Test("Production accepts only the configured HTTPS endpoint and one action")
+    func universalLinkScope() throws {
+        let callback = try #require(WearablesCallback(info: productionInfo()))
+        let valid = try #require(URL(string: "https://example.org/wearables?state=ok&metaWearablesAction=registration"))
+        #expect(callback.accepts(valid))
+        for endpoint in [
+            "org.example.ClawLens://callback", "http://example.org/wearables",
+            "https://sub.example.org/wearables", "https://example.org.example.net/wearables",
+            "https://user@example.org/wearables", "https://example.org:443/wearables",
+            "https://example.org/wearables/", "https://example.org/Wearables",
+            "https://example.org/%77earables", "https://example.org/other/../wearables"
+        ] {
+            let url = try #require(URL(string: endpoint + "?metaWearablesAction=registration"))
+            #expect(!callback.accepts(url), "\(endpoint)")
+        }
+        for query in [
+            "state=ok", "metaWearablesAction", "metaWearablesAction=",
+            "metaWearablesAction=one&metaWearablesAction=two", "metaWearablesAction=one#fragment"
+        ] {
+            let url = try #require(URL(string: callback.endpoint + "?" + query))
+            #expect(!callback.accepts(url), "\(query)")
+        }
+    }
+
+    @Test("Invalid production settings never enable a custom-scheme fallback")
+    func incompleteRegistrationFailsClosed() throws {
+        for host in ["", "localhost", "127.0.0.1", "a..example.org", "example.org/path", "example.org:443", "*.example.org", "user@example.org"] {
+            #expect(WearablesCallback(info: productionInfo(host: host)) == nil)
+        }
+        var info = productionInfo()
+        let sdk = try #require(info["MWDAT"] as? [String: String])
+        for (key, invalid) in [
+            ("ClientToken", ""), ("TeamID", " "), ("MetaAppID", "0"),
+            ("AppLinkURLScheme", "org.example.ClawLens://"),
+            ("AppLinkURLScheme", "https://other.example.org/wearables")
+        ] {
+            var changed = sdk
+            changed[key] = invalid
+            info["MWDAT"] = changed
+            #expect(WearablesCallback(info: info) == nil)
+        }
+        info["MWDAT"] = sdk
+        info["ClawLensRegistrationMode"] = "unknown"
+        #expect(WearablesCallback(info: info) == nil)
+    }
+
+    @Test("Developer Mode uses only the current bundle's custom scheme")
+    func developerModeScope() throws {
+        let callback = try #require(WearablesCallback(info: [
+            "ClawLensRegistrationMode": "developer",
+            "CFBundleIdentifier": "org.example.ClawLens",
+            "MWDAT": ["AppLinkURLScheme": "org.example.ClawLens://", "MetaAppID": "0"]
+        ]))
+        let own = try #require(URL(string: "org.example.ClawLens://callback?metaWearablesAction=registration"))
+        let other = try #require(URL(string: "org.example.Other://callback?metaWearablesAction=registration"))
+        let web = try #require(URL(string: "https://example.org/wearables?metaWearablesAction=registration"))
+        #expect(callback.accepts(own))
+        #expect(!callback.accepts(other))
+        #expect(!callback.accepts(web))
     }
 
     @Test("Unrelated deep links never enter the pending SDK callback queue")

@@ -100,9 +100,18 @@ final class ConversationManager {
         }
     }
 
+    /// Do not record an unsent question for later replay or start a
+    /// capture for a configured gateway awaiting the user's decision.
+    private func sharingIsReady() -> Bool {
+        guard settings.sharingNeedsReview else { return true }
+        currentError = .unknown(AppSettings.reviewSharingNotice)
+        return false
+    }
+
     // MARK: - Manual Text Input
 
     func sendTextMessage(_ text: String) async {
+        guard sharingIsReady() else { return }
         // Gate BEFORE appending, because `getResponse` drops a re-entrant turn
         // silently: appending first persisted a question that was never
         // answered, showed it in the transcript as if it had been sent, and
@@ -124,6 +133,7 @@ final class ConversationManager {
     // MARK: - Voice Conversation Loop
 
     func startVoiceConversation() {
+        guard sharingIsReady() else { return }
         guard !isConversationActive else { return }
         isConversationActive = true
 
@@ -144,7 +154,11 @@ final class ConversationManager {
 
         // If there was speech in progress, send it as a message
         if !pendingTranscript.isEmpty {
-            Task { await sendTextMessage(pendingTranscript) }
+            let session = settings.gatewaySessionID
+            Task {
+                guard session == settings.gatewaySessionID else { return }
+                await sendTextMessage(pendingTranscript)
+            }
         }
     }
 
@@ -187,6 +201,7 @@ final class ConversationManager {
     // MARK: - Hands-Free Voice (Wake Word)
 
     func startHandsFreeConversation() {
+        guard sharingIsReady() else { return }
         guard !isHandsFreeMode else { return }
         // One owner of the microphone. Switching Hands-Free on while the mic
         // loop was running overwrote `conversationTask` without cancelling it,
@@ -266,6 +281,7 @@ final class ConversationManager {
     }
 
     private func performOneHandsFreeTurn(loop: UUID) async {
+        let listeningSession = settings.gatewaySessionID
         // NOTE: the banner is NOT cleared here.
         //
         // It used to be, at the top of every turn — and a failed turn returns
@@ -386,6 +402,10 @@ final class ConversationManager {
 
             isProcessing = true
             defer { isProcessing = false }
+            guard listeningSession == settings.gatewaySessionID, sharingIsReady() else {
+                stopActiveVoiceLoop()
+                return
+            }
             let session = settings.gatewaySessionID
             let photo = await voiceTurnPhoto()
             guard settings.gatewaySessionID == session else { statusMessage = "Ready"; return }
@@ -584,6 +604,7 @@ final class ConversationManager {
     // MARK: - Photo + Voice
 
     func captureAndAsk() async {
+        guard sharingIsReady() else { return }
         // Same gate as the Send path: this appended AND persisted the question
         // before `getResponse`'s re-entrancy guard silently dropped it, so a
         // capture during a hands-free turn left a photo question in the
@@ -717,6 +738,7 @@ final class ConversationManager {
     // MARK: - Private
 
     private func performOneVoiceTurn() async {
+        let listeningSession = settings.gatewaySessionID
         statusMessage = "Listening..."
         playHaptic(.light)
         do {
@@ -758,6 +780,10 @@ final class ConversationManager {
 
             isProcessing = true
             defer { isProcessing = false }
+            guard listeningSession == settings.gatewaySessionID, sharingIsReady() else {
+                stopActiveVoiceLoop()
+                return
+            }
             let session = settings.gatewaySessionID
             let photo = await voiceTurnPhoto()
             guard settings.gatewaySessionID == session else { statusMessage = "Ready"; return }
@@ -813,6 +839,7 @@ final class ConversationManager {
     }
 
     func retryLastMessage() async {
+        guard sharingIsReady() else { return }
         // Refuse BEFORE touching the transcript. `getResponse` drops a
         // re-entrant turn silently, so a retry tapped while another turn was
         // already in flight deleted the record of the failure and was then

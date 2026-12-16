@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>ClawLensSiteHost</key>
+	<string>$(CLAWLENS_SITE_HOST)</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Optional device actions can create events and send schedule details to your OpenClaw gateway for answers.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Optional device actions can add reminders to your lists.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Optional device actions can look up contact details and send them to your OpenClaw gateway.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Optional device actions can send your location or nearby places to your OpenClaw gateway and open directions.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Listen for voice questions and, when hands-free mode is on, your chosen wake word.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Transcribe speech into questions for your gateway. Apple may process audio when on-device recognition is unavailable.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Connect to an OpenClaw gateway on your local network.</string>
+</dict>
+</plist>

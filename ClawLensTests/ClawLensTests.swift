@@ -581,8 +581,8 @@ struct ShippedGlassesSDKGateRegressions {
     func earlyCallbackURLIsHeldWithoutError() async throws {
         let manager = GlassesConnectionManager()
 
-        let scheme = try #require(Bundle.main.bundleIdentifier)
-        let url = try #require(URL(string: "\(scheme)://callback?metaWearablesAction=registration"))
+        let callback = try #require(WearablesCallback.current)
+        let url = try #require(URL(string: callback.endpoint + "?metaWearablesAction=registration"))
         await manager.handleURL(url)
         await manager.handleURL(url)
 

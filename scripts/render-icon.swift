@@ -18,7 +18,8 @@ func gradient(_ colors: [Int], from start: CGPoint, to end: CGPoint) {
     canvas.drawLinearGradient(gradient, start: start, end: end,
                               options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
 }
-gradient([0x254b80, 0x122c54, 0x0b1731], from: CGPoint(x: 160, y: 1024), to: CGPoint(x: 830, y: 0))
+let dark = CommandLine.arguments.contains("--dark")
+gradient(dark ? [0x112641, 0x09182e, 0x020813] : [0x254b80, 0x122c54, 0x0b1731], from: CGPoint(x: 160, y: 1024), to: CGPoint(x: 830, y: 0))
 
 // A circular speech bubble frames a voice waveform.
 let center = CGPoint(x: 512, y: 533)
@@ -32,7 +33,7 @@ bubble.addEllipse(in: CGRect(x: 247, y: 268, width: 530, height: 530))
 canvas.saveGState()
 canvas.addPath(bubble)
 canvas.clip(using: .evenOdd)
-gradient([0xffffff, 0xc5e2ff], from: CGPoint(x: 410, y: 740), to: CGPoint(x: 710, y: 96))
+gradient(dark ? [0xe4f3ff, 0x91b6ec] : [0xffffff, 0xc5e2ff], from: CGPoint(x: 410, y: 740), to: CGPoint(x: 710, y: 96))
 canvas.restoreGState()
 
 let waveform = CGMutablePath()
@@ -63,7 +64,11 @@ while offset + 12 <= png.count {
     }
     offset = end
 }
-for set in ["AppIcon.appiconset", "AppIcon-Display.imageset"] {
-    let url = URL(fileURLWithPath: "ClawLens/Assets.xcassets/\(set)/ClawLens.png")
-    try asset.write(to: url, options: .atomic)
+if dark {
+    try asset.write(to: URL(fileURLWithPath: "docs/media/ClawLens-Dark.png"), options: .atomic)
+} else {
+    for set in ["AppIcon.appiconset", "AppIcon-Display.imageset"] {
+        let url = URL(fileURLWithPath: "ClawLens/Assets.xcassets/\(set)/ClawLens.png")
+        try asset.write(to: url, options: .atomic)
+    }
 }

@@ -110,6 +110,28 @@ struct MainSpeechReliabilityTests {
         return controller.requestCount >= count
     }
 
+    @Test func revokedVoiceSharingBlocksConfiguredRequestsAndDiscardsLateAudio() async throws {
+        let controller = SpeechHTTPController()
+        SpeechHTTPProtocol.register(controller)
+        defer { SpeechHTTPProtocol.unregister(controller) }
+        let settings = try settings(key: controller.key)
+        let service = ElevenLabsService(settings: settings, urlSession: session())
+        let speech = Task { try await service.speak("previously approved") }
+        try #require(await waitForRequest(controller))
+        settings.useElevenLabs = false
+        controller.respond()
+        do {
+            try await speech.value
+            Issue.record("Played a response after sharing was revoked")
+        } catch is CancellationError {}
+        do {
+            try await service.speak("must stay local")
+            Issue.record("Synthesis succeeded after sharing was revoked")
+        } catch ElevenLabsError.sharingNotApproved {}
+        #expect(controller.requestCount == 1)
+        #expect(!service.isSpeaking)
+    }
+
     @Test func stoppingDuringSynthesisCancelsRatherThanPlayingItsLateReply() async throws {
         let controller = SpeechHTTPController()
         SpeechHTTPProtocol.register(controller)

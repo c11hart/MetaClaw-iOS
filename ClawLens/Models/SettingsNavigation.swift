@@ -27,10 +27,10 @@ nonisolated enum SettingsCategory: String, CaseIterable, Identifiable, Hashable,
 
     var subtitle: String {
         switch self {
-        case .connections: "Gateway address, token & saved connections"
+        case .connections: "Gateway, AI sharing & saved connections"
         case .voice: "Voice engine, hands-free & audio"
         case .assistant: "Privacy, name & personality"
-        case .about: "Version & gateway summary"
+        case .about: "Privacy, terms, support & version"
         }
     }
 
@@ -48,10 +48,10 @@ nonisolated enum SettingsCategory: String, CaseIterable, Identifiable, Hashable,
     /// that turns it on and the page that names it.
     private var keywords: String {
         switch self {
-        case .connections: "gateway address server URL host IP port HTTPS token bearer model saved connections check test retry connection status"
-        case .voice: "ElevenLabs API key voice ID preview test iOS system voice engine hands-free wake word listening microphone battery audio output input route speaker Bluetooth AirPods glasses"
-        case .assistant: "bot name assistant personality system prompt reset default wake word privacy photos camera device actions"
-        case .about: "version gateway saved connections"
+        case .connections: "gateway address server URL host IP port HTTPS token bearer model saved connections check test retry connection status AI sharing consent permission revoke stop"
+        case .voice: "ElevenLabs API key voice ID preview test iOS system voice engine hands-free wake word listening microphone battery audio output input route speaker Bluetooth AirPods" + (AppEdition.includesGlasses ? " glasses" : "")
+        case .assistant: "bot name assistant personality system prompt reset default wake word privacy device actions" + (AppEdition.includesGlasses ? " photos camera" : "")
+        case .about: "version gateway saved connections privacy policy terms of use support help"
         }
     }
 

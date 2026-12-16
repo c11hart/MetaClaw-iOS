@@ -1,13 +1,14 @@
 import SwiftUI
-import MWDATCore
 import UserNotifications
 
 // MARK: - App Delegate (catches URLs some SDKs send via UIApplication delegate)
 
 class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    #if !CLAWLENS_PHONE
     // Holds a reference so the SwiftUI App can hand it the glassesManager
     static var glassesManager: GlassesConnectionManager?
 
+    #endif
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
@@ -26,6 +27,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         [.banner, .sound, .list]
     }
 
+    #if !CLAWLENS_PHONE
     @available(iOS, deprecated: 26.0)
     func application(
         _ app: UIApplication,
@@ -37,6 +39,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         Task { await manager.handleURL(url) }
         return true
     }
+    #endif
 }
 
 @main
@@ -57,6 +60,17 @@ struct ClawLensApp: App {
 
     init() {
         let settings = AppSettings()
+        #if DEBUG && targetEnvironment(simulator) && CLAWLENS_PHONE
+        // Simulator-only input for the loopback smoke test. No credentials are
+        // read from the environment and the app must still ask before dialing.
+        if AppSettings.isRunningUnderTests,
+           ProcessInfo.processInfo.arguments.contains("-ClawLensUITest"),
+           let rawPort = ProcessInfo.processInfo.environment["CLAWLENS_FIXTURE_PORT"],
+           let port = UInt16(rawPort), port > 0 {
+            settings.gatewayAddress = "127.0.0.1:\(port)"
+            settings.gatewayToken = "fixture"
+        }
+        #endif
         let openClaw = OpenClawService(settings: settings)
         let glassesManager = GlassesConnectionManager()
         let glassesDisplay = GlassesDisplayService(glasses: glassesManager)
@@ -91,7 +105,10 @@ struct ClawLensApp: App {
             glassesManager: glassesManager,
             displayService: glassesDisplay,
             deviceActions: deviceActions,
-            settings: settings
+            settings: settings,
+            historyURL: AppSettings.isRunningUnderTests
+                ? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                : nil
         ))
     }
 
@@ -107,11 +124,14 @@ struct ClawLensApp: App {
                 .environment(audioRouter)
                 .environment(deviceActions)
                 .environment(conversationManager)
+                #if !CLAWLENS_PHONE
+                // SwiftUI delivers both Universal Links and Developer Mode callbacks
+                // here, including on cold launch. The manager validates the original URL
+                // before queuing it or forwarding it unchanged to the SDK.
                 .onOpenURL { url in
-                    Task {
-                        await glassesManager.handleURL(url)
-                    }
+                    Task { await glassesManager.handleURL(url) }
                 }
+                #endif
                 // A rename reaches a wake loop that is already listening. Per
                 // keystroke on purpose: the service waits for the name to
                 // settle and ignores one too short to match. No `initial:`,
@@ -121,13 +141,15 @@ struct ClawLensApp: App {
                     speechService.renameWakeWord(to: name)
                 }
                 .task {
+                    #if !CLAWLENS_PHONE
                     AppDelegate.glassesManager = glassesManager
                     if !AppSettings.isRunningUnderTests { glassesManager.configure() }
+                    #endif
                     audioRouter.configureAudioSession()
 
                     // Speech and device actions ask on first use.
                     let address = settings.gatewayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !address.isEmpty {
+                    if settings.hasGatewayConsent, !address.isEmpty {
                         Task { await openClawService.checkConnection() }
                     }
 
@@ -138,6 +160,7 @@ struct ClawLensApp: App {
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .background:
+                #if !CLAWLENS_PHONE
                 // Take the lens down before the session goes. A card left up
                 // sits in the wearer's field of view with nothing running behind
                 // it to ever clear it.
@@ -181,6 +204,7 @@ struct ClawLensApp: App {
                     ender.end()
                 }
                 glassesManager.cleanup()
+                #endif
                 conversationManager.pauseHandsFreeConversation()
                 // Last, once nothing of ours can still want the audio: the
                 // pause above has stopped the recogniser and the voice. The
@@ -190,8 +214,10 @@ struct ClawLensApp: App {
                 // leave it that way for good.
                 audioRouter.deactivateSession()
             case .active:
+                #if !CLAWLENS_PHONE
                 // Restart glasses observers that were cancelled on background
                 if !AppSettings.isRunningUnderTests { glassesManager.configure() }
+                #endif
                 // Resume hands-free if setup is done and the setting is enabled
                 if startupComplete && settings.handsFreeModeEnabled && !conversationManager.isHandsFreeMode {
                     conversationManager.startHandsFreeConversation()

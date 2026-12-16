@@ -13,10 +13,12 @@ struct ContentView: View {
                         ConversationView()
                     }
 
+                    #if !CLAWLENS_PHONE
                     Tab("Glasses", systemImage: "eyeglasses") {
                         GlassesStatusView()
                     }
 
+                    #endif
                     Tab("Settings", systemImage: "gearshape.fill") {
                         SettingsView()
                     }

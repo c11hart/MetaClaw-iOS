@@ -110,6 +110,7 @@ struct GatewayReconnectLoopPortTests {
     private func makeService(port: UInt16) -> (service: OpenClawService, settings: AppSettings) {
         let settings = review7Settings()
         settings.gatewayAddress = "http://127.0.0.1:\(port)"
+        settings.approveSharing(for: settings.sharingScope!)
         return (OpenClawService(settings: settings), settings)
     }
 

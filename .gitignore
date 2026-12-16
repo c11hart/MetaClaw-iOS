@@ -31,3 +31,7 @@ SourcePackages/
 __pycache__/
 *.log
 *.swp
+# Local website, review exports and release packages
+.release/
+*.xcresult.zip
+*.xcarchive.zip

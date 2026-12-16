@@ -7,8 +7,10 @@ struct SettingsView: View {
     @Environment(TextToSpeechService.self) private var ttsService
 
     @Environment(\.colorScheme) private var colorScheme
+    @State private var sharingReview: AppSettings.SharingScope?
     @State private var searchText = ""
     @State private var isTestingVoice = false
+    @State private var confirmElevenLabs = false
     @State private var confirmResetPrompt = false
     /// Drafts for the two secure fields — see `SecretFieldEditor`. Held here
     /// rather than in the fields, because the buttons that read these secrets
@@ -119,6 +121,12 @@ struct SettingsView: View {
         }
         .background(BrandPageBackground())
         .navigationTitle(category.title)
+        .sheet(item: $sharingReview) { scope in
+            GatewaySharingReview(scope: scope)
+        }
+        .onChange(of: self.settings.gatewaySessionID) { _, _ in
+            if !self.settings.hasGatewayConsent { openClawService.disconnect() }
+        }
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -165,9 +173,10 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 16) {
             cardHeader(
                 "Privacy",
-                subtitle: "Changing the gateway address or token turns both options off.",
+                subtitle: "Changing the gateway address, token or model resets these permissions.",
                 icon: "hand.raised.fill"
             )
+            #if !CLAWLENS_PHONE
             PrivacyToggle(
                 title: "Photos with voice questions",
                 explanation: "While glasses are streaming, each mic or hands-free question can automatically send a new photo to your gateway and model. Photos may include bystanders. Capture & Ask still sends a photo when this is off.",
@@ -175,9 +184,10 @@ struct SettingsView: View {
                 enabled: settings.voicePhotosEnabled
             )
             Divider()
+            #endif
             PrivacyToggle(
                 title: "Automatic device actions",
-                explanation: "The model can read contacts, calendar and location, create events and reminders, set timers, and open links or other apps without asking each time. Read results go to your gateway and model. Only enable this for a gateway you trust.",
+                explanation: "The model can read contacts, calendar and location, create events and reminders, set timers, and open links or other apps without asking each time. Read results go to your gateway and model. Untrusted content can trick the model into taking unwanted actions. Only enable this for a gateway you trust.",
                 identifier: "settings.device-actions",
                 enabled: settings.deviceActionsEnabled
             )
@@ -321,7 +331,7 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Text("Changing the address clears the token field. Saved connections keep their own tokens. A new address or token starts fresh chat context and turns both privacy options off.")
+                Text("Changing the address clears the token field. Saved connections keep their own tokens. Changing the address, token or model starts a new chat context and turns off sharing.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -342,6 +352,26 @@ struct SettingsView: View {
                     text: settings.modelName,
                     identifier: "settings.model"
                 )
+            }
+
+            if self.settings.hasGatewayConsent, let receipt = self.settings.sharingReceipt {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("AI sharing allowed", systemImage: "checkmark.shield")
+                        .font(.headline)
+                    Text("Approved on \(receipt.approvedAt.formatted(date: .abbreviated, time: .shortened)) · Disclosure v\(receipt.version)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text(GatewaySharingReview.disclosure)
+                        .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Stop sharing", role: .destructive) {
+                        self.settings.revokeSharing()
+                        openClawService.disconnect()
+                    }
+                    .accessibilityIdentifier("settings.stop-sharing")
+                    .frame(minHeight: 44)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             // Error detail
@@ -368,6 +398,10 @@ struct SettingsView: View {
                 // asks before anything is erased, and nothing is checked until
                 // that has been answered.
                 guard gatewayTokenEditor.commit(to: self.settings) != .awaitingRemovalConfirmation else { return }
+                if self.settings.sharingNeedsReview, let scope = self.settings.sharingScope {
+                    sharingReview = scope
+                    return
+                }
                 Task {
                     await openClawService.checkConnection()
                     if openClawService.connectionState == .connected {
@@ -380,7 +414,7 @@ struct SettingsView: View {
                         ProgressView()
                             .scaleEffect(0.7)
                     }
-                    Text(testButtonText)
+                    Text(self.settings.sharingNeedsReview ? "Review sharing & connect" : testButtonText)
                         .font(.subheadline)
                         .fontWeight(.medium)
                 }
@@ -448,6 +482,10 @@ struct SettingsView: View {
     private func switchToSavedConnection(_ connection: SavedConnection,
                                          tokenChoice: AppSettings.SavedTokenChoice) {
         self.settings.loadConnection(connection, unboundTokenChoice: tokenChoice)
+        if settings.sharingNeedsReview, let scope = settings.sharingScope {
+            sharingReview = scope
+            return
+        }
         Task {
             await openClawService.checkConnection()
             // A connection this tap made proves its token; refresh the chip's
@@ -498,7 +536,7 @@ struct SettingsView: View {
             // .secondary, not .tertiary: at caption2 the tertiary label sits
             // below the 4.5:1 contrast minimum, and this sentence is the only
             // explanation of the routing behaviour anywhere in the app.
-            Text("Audio automatically routes to glasses or AirPods when connected, and falls back to the speaker when disconnected.")
+            Text("When a Bluetooth audio device disconnects, replies can play through the speaker.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -517,7 +555,17 @@ struct SettingsView: View {
                 icon: "waveform.circle.fill"
             )
 
-            Toggle(isOn: settings.useElevenLabs) {
+            Toggle(isOn: Binding(
+                get: { self.settings.useElevenLabs },
+                set: { requested in
+                    if requested {
+                        confirmElevenLabs = true
+                    } else {
+                        self.settings.useElevenLabs = false
+                        ttsService.stopSpeaking()
+                    }
+                }
+            )) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Use ElevenLabs")
                         .font(.subheadline)
@@ -528,8 +576,17 @@ struct SettingsView: View {
             }
             .tint(accent)
             .accessibilityIdentifier("settings.use-elevenlabs")
+            .alert("Share text with ElevenLabs?", isPresented: $confirmElevenLabs) {
+                Button("Cancel", role: .cancel) {}
+                Button("Allow sharing") { self.settings.useElevenLabs = true }
+            } message: {
+                Text("For speech synthesis, ClawLens sends preview text and spoken replies to ElevenLabs. These may contain personal information, including results of device actions. Turn this off anytime to use the iOS voice.")
+            }
 
-            if self.settings.useElevenLabs {
+            if let approvedAt = self.settings.elevenLabsApprovedAt {
+                Text("Sharing approved \(approvedAt.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 VStack(spacing: 10) {
                     secretSettingsField(
                         label: "API Key",
@@ -691,11 +748,40 @@ struct SettingsView: View {
     /// heading already names it.
     private var aboutCard: some View {
         VStack(spacing: 8) {
+            NavigationLink {
+                ReleaseInformationView(page: .privacy)
+            } label: {
+                informationRow("Privacy Policy", icon: "hand.raised")
+            }
+            .accessibilityIdentifier("settings.about.privacy")
+            NavigationLink {
+                ReleaseInformationView(page: .terms)
+            } label: {
+                informationRow("Terms of Use", icon: "doc.text")
+            }
+            .accessibilityIdentifier("settings.about.terms")
+            NavigationLink {
+                ReleaseInformationView(page: .support)
+            } label: {
+                informationRow("Support", icon: "questionmark.circle")
+            }
+            .accessibilityIdentifier("settings.about.support")
+            Divider()
             aboutRow(label: "Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0")
             aboutRow(label: "Gateway", value: settings.gatewayAddress.isEmpty ? "Not set" : settings.gatewayAddress)
             aboutRow(label: "Saved", value: "\(settings.savedConnections.count) connection\(settings.savedConnections.count == 1 ? "" : "s")")
         }
         .modifier(BrandPanelStyle())
+    }
+
+    private func informationRow(_ title: String, icon: String) -> some View {
+        HStack {
+            Label(title, systemImage: icon)
+            Spacer()
+            Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
 
     // MARK: - Helpers
@@ -1009,5 +1095,70 @@ struct SecretField: View {
             } message: {
                 Text(removalMessage)
             }
+    }
+}
+
+/// The same affirmative choice is required during onboarding and after
+/// editing a connection. A dismissed sheet grants no permission.
+struct GatewaySharingReview: View {
+    let scope: AppSettings.SharingScope
+    @Environment(AppSettings.self) private var settings
+    @Environment(OpenClawService.self) private var gateway
+    @Environment(\.dismiss) private var dismiss
+
+    static var disclosure: String {
+        let extras = AppEdition.includesGlasses ? " and photos you choose to share" : ""
+        return "To connect, ClawLens sends your gateway credentials, a device identifier and pairing details to this gateway. For answers, it sends your prompt, recent chat and transcribed questions\(extras). If you enable device actions, results can include contacts, calendar details and location. The gateway can forward your content to third-party AI providers. They may store it under their own policies."
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Label("Share with this gateway and its AI providers?", systemImage: "hand.raised")
+                        .font(.title2.bold())
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(scope.address).font(.headline)
+                        Text("Model · \(scope.model)").foregroundStyle(.secondary)
+                    }
+                    Text(Self.disclosure)
+                    if OpenClawService.usesCleartextTransport(scope.address) {
+                        Label("This connection is unencrypted. Others on this network can read credentials and chat.", systemImage: "lock.open")
+                            .font(.callout.bold())
+                    }
+                    Text("Only continue if you trust the gateway and know which providers it uses. You can stop future sharing in Settings → Connections. This will not delete information already sent.")
+                        .font(.callout)
+                    NavigationLink("Privacy Policy") { ReleaseInformationView(page: .privacy) }
+                    Button {
+                        guard settings.approveSharing(for: scope) else { dismiss(); return }
+                        let session = settings.gatewaySessionID
+                        dismiss()
+                        Task {
+                            guard settings.gatewaySessionID == session else { return }
+                            await gateway.checkConnection()
+                            if settings.gatewaySessionID == session, gateway.isConnected {
+                                settings.saveCurrentConnection()
+                            }
+                        }
+                    } label: {
+                        Text("Allow sharing & connect").frame(maxWidth: .infinity, minHeight: 36)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("sharing.allow")
+                    Button("Don’t allow", role: .cancel) { dismiss() }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .accessibilityIdentifier("sharing.decline")
+                }
+                .padding(24)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .navigationTitle("AI sharing")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
     }
 }

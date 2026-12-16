@@ -87,6 +87,7 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
     /// gateway the user is no longer pointed at, which is the state that lets a
     /// bearer token be saved under the wrong host.
     private var connectedEndpoint: String?
+    private var socketSessionID: UUID?
     private static let maxReconnectAttempts = 5
     private static let reconnectBaseDelay: Duration = .seconds(2)
     /// Why the most recent handshake was refused, phrased for the user. The
@@ -217,6 +218,11 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
 
 
         disconnect()
+        guard settings.hasGatewayConsent else {
+            connectionState = .error(AppSettings.reviewSharingNotice)
+            return
+        }
+        socketSessionID = settings.gatewaySessionID
         connectionState = .connecting
         // This attempt's outcome, not the last one's.
         lastHandshakeFailure = nil
@@ -343,7 +349,8 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
 
     @MainActor
     private func handshakeStillCurrent(endpoint: String, bearer: String, socket: URLSessionWebSocketTask) -> Bool {
-        Self.handshakeMayProceed(socket: socket, current: webSocketTask,
+        settings.hasGatewayConsent && socketSessionID == settings.gatewaySessionID
+            && Self.handshakeMayProceed(socket: socket, current: webSocketTask,
             endpoint: endpoint, currentEndpoint: settings.gatewayAddress,
             bearer: bearer, currentBearer: settings.gatewayToken) && !Task.isCancelled
     }
@@ -423,7 +430,7 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
                 ],
                 "role": role,
                 "scopes": [String](),
-                "caps": ["camera", "voice"],
+                "caps": AppEdition.includesGlasses ? ["camera", "voice"] : ["voice"],
                 "commands": [] as [String],
                 "permissions": [String: Any](),
                 "auth": authDict,
@@ -523,6 +530,7 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
         webSocketTask?.cancel(with: .goingAway, reason: nil)
         webSocketTask = nil
         connectedEndpoint = nil
+        socketSessionID = nil
         isListening = false
         if case .error = connectionState {
         } else {
@@ -550,7 +558,8 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
     /// same answer as "no live socket".
     @MainActor private var socketStillTargetsItsEndpoint: Bool {
         guard let connectedEndpoint else { return false }
-        return stillTargets(connectedEndpoint)
+        return settings.hasGatewayConsent && settings.gatewaySessionID == socketSessionID
+            && stillTargets(connectedEndpoint)
     }
 
     /// What the reconnect loop reports while it waits to dial again, and once
@@ -590,6 +599,7 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
         let endpoint = pinned ?? connectedEndpoint
             ?? settings.gatewayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        let sessionID = settings.gatewaySessionID
         reconnectTask = Task { @MainActor in
             for attempt in 1...Self.maxReconnectAttempts {
                 guard !Task.isCancelled, shouldAutoReconnect else { return }
@@ -605,7 +615,8 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
                 guard !Task.isCancelled, shouldAutoReconnect else { return }
 
                 let address = settings.gatewayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !address.isEmpty, address == endpoint,
+                guard settings.hasGatewayConsent, settings.gatewaySessionID == sessionID,
+                      !address.isEmpty, address == endpoint,
                       let wsURL = webSocketURL(address: address) else {
                     // This loop's gateway is no longer the configured one —
                     // retargeted, emptied or mistyped while it slept — so it
@@ -637,6 +648,7 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
                 request.timeoutInterval = 15
                 let socket = urlSession.webSocketTask(with: request)
                 webSocketTask = socket
+                socketSessionID = sessionID
                 let opened = await openSocket(socket)
 
                 guard socket === webSocketTask else { return }
@@ -724,6 +736,10 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
 
     @MainActor
     func sendMessage(messages: [ChatMessage], attachment: Attachment) async throws -> String {
+        // All chat transports, including follow-up reads, require the active
+        // grant independently of what the settings and chat screens display.
+        guard settings.hasGatewayConsent else { throw OpenClawError.notConnected }
+        let sessionID = settings.gatewaySessionID
         let address = settings.gatewayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         let token = settings.gatewayToken
         guard let httpURL = chatCompletionsURL(address: address) else {
@@ -746,7 +762,11 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
         request.timeoutInterval = 60
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
+        try Task.checkCancellation()
         let (data, response) = try await urlSession.data(for: request)
+        guard settings.hasGatewayConsent, settings.gatewaySessionID == sessionID else {
+            throw CancellationError()
+        }
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw OpenClawError.invalidResponse

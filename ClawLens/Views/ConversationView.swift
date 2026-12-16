@@ -31,6 +31,13 @@ struct ConversationView: View {
 
                 VStack(spacing: 0) {
                     statusBar
+                    if settings.sharingNeedsReview {
+                        Label(AppSettings.reviewSharingNotice, systemImage: "hand.raised")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(12)
+                            .accessibilityIdentifier("conversation.sharing-required")
+                    }
                     // The banner sits IN the column, not over it. As an overlay
                     // it covered the newest messages — including, on a failed
                     // turn, the message it was complaining about.
@@ -66,6 +73,15 @@ struct ConversationView: View {
                         EmptyView()
                     }
                     inputArea
+                }
+                .onChange(of: settings.gatewaySessionID) { _, _ in
+                    // A permission change ends the current microphone session.
+                    if conversationManager.isConversationActive {
+                        conversationManager.pauseHandsFreeConversation()
+                    }
+                    if settings.hasGatewayConsent && settings.handsFreeModeEnabled {
+                        conversationManager.startHandsFreeConversation()
+                    }
                 }
                 .onChange(of: settings.handsFreeModeEnabled) { _, enabled in
                     if enabled {
@@ -117,7 +133,7 @@ struct ConversationView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        if glassesManager.isStreaming {
+                        if AppEdition.includesGlasses && glassesManager.isStreaming && !settings.sharingNeedsReview {
                             Button {
                                 Task { await conversationManager.captureAndAsk() }
                             } label: {
@@ -176,11 +192,13 @@ struct ConversationView: View {
 
     private var connectionIndicators: some View {
         HStack(spacing: 8) {
+            #if !CLAWLENS_PHONE
             StatusDot(
                 state: glassesManager.connectionState.isConnected ? .connected
                     : (glassesManager.connectionState.isError ? .error : .disconnected),
                 label: "Glasses"
             )
+            #endif
             StatusDot(
                 state: openClawService.connectionState == .connected ? .connected
                     : (openClawService.connectionState == .connecting ? .connecting : .disconnected),
@@ -332,7 +350,7 @@ struct ConversationView: View {
         VStack(alignment: .leading, spacing: 22) {
             if !typeSize.isAccessibilitySize {
                 HStack {
-                    Text("YOUR GLASSES, YOUR ASSISTANT")
+                    Text(AppEdition.includesGlasses ? "YOUR GLASSES, YOUR ASSISTANT" : "YOUR OPENCLAW ASSISTANT")
                         .font(.caption2.weight(.semibold))
                         .tracking(2)
                         .foregroundStyle(accent)
@@ -482,13 +500,13 @@ struct ConversationView: View {
                 .frame(width: 48, height: 48)
                 .contentShape(Circle())
             }
-            .disabled(settings.handsFreeModeEnabled)
+            .disabled(settings.handsFreeModeEnabled || (settings.sharingNeedsReview && !conversationManager.isConversationActive))
             .opacity(settings.handsFreeModeEnabled ? 0.4 : 1)
             .accessibilityLabel(conversationManager.isConversationActive
                                 ? "Stop listening" : "Start listening")
 
             // Camera capture button — visible when glasses are streaming
-            if glassesManager.isStreaming {
+            if AppEdition.includesGlasses && glassesManager.isStreaming && !settings.sharingNeedsReview {
                 Button {
                     Task { await conversationManager.captureAndAsk() }
                 } label: {
@@ -545,7 +563,7 @@ struct ConversationView: View {
 
     private var canSend: Bool {
         !textInput.trimmingCharacters(in: .whitespaces).isEmpty
-        && !conversationManager.isProcessing
+        && !settings.sharingNeedsReview && !conversationManager.isProcessing
     }
 
     // MARK: - Decisions (pure, so they can be tested without a device)

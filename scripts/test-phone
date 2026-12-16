@@ -1,0 +1,27 @@
+#!/bin/bash
+# Isolated, synthetic protocol check. Run on a dedicated iOS simulator.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${UDID:?Supply the dedicated simulator UDID}"
+: "${RESULTS:?Use a new result directory outside the source tree}"
+mkdir -p "$RESULTS"
+node scripts/review-gateway/server.mjs > "$RESULTS/fixture.log" &
+fixture=$!
+trap 'kill "$fixture" 2>/dev/null || true; wait "$fixture" 2>/dev/null || true' EXIT
+for attempt in {1..100}; do
+    if grep -q '127.0.0.1:' "$RESULTS/fixture.log"; then break; fi
+    sleep 0.2
+done
+port="$(sed -nE 's/.*127\.0\.0\.1:([0-9]+)\..*/\1/p' "$RESULTS/fixture.log")"
+[[ "$port" =~ ^[0-9]+$ ]] || { echo "Local gateway did not start." >&2; exit 1; }
+export TEST_RUNNER_CLAWLENS_FIXTURE_PORT="$port"
+xcodebuild test -project ClawLens.xcodeproj -scheme ClawLensPhone \
+    -destination "id=$UDID" -onlyUsePackageVersionsFromResolvedFile \
+    -parallel-testing-enabled NO -jobs 3 CODE_SIGNING_ALLOWED=NO \
+    -derivedDataPath "${DERIVED_DATA:-$RESULTS/build}" \
+    -resultBundlePath "$RESULTS/Phone.xcresult" \
+    -only-testing:ClawLensPhoneUITests 2>&1 | tee "$RESULTS/phone.log" | tail -14
+grep -q 'sharing.allow' "$RESULTS/phone.log" || {
+    echo "The fixture did not run. Check TEST_RUNNER_CLAWLENS_FIXTURE_PORT." >&2
+    exit 1
+}

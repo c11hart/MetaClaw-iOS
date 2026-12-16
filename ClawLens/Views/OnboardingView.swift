@@ -7,6 +7,7 @@ struct OnboardingView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var currentPage = 0
+    @State private var sharingReview: AppSettings.SharingScope?
     /// The Token field's draft — see `SecretFieldEditor`. Here rather than in
     /// the field because Test Connection, Next and Start commit it first.
     @State private var tokenEditor = SecretFieldEditor(\.gatewayToken)
@@ -45,6 +46,12 @@ struct OnboardingView: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .animation(.easeInOut(duration: 0.3), value: currentPage)
+            .sheet(item: $sharingReview) { scope in
+                GatewaySharingReview(scope: scope)
+            }
+            .onChange(of: settings.gatewaySessionID) { _, _ in
+                if !settings.hasGatewayConsent { openClawService.disconnect() }
+            }
         }
     }
 
@@ -85,7 +92,7 @@ struct OnboardingView: View {
                     .font(.largeTitle)
                     .fontWeight(.bold)
 
-                Text("Talk to your own OpenClaw gateway from your phone or compatible smart glasses.")
+                Text((AppEdition.includesGlasses ? "Talk to your own OpenClaw gateway from your phone or compatible smart glasses." : "Type or talk to your OpenClaw assistant from your iPhone."))
                     .padding(.horizontal, 28)
                     .font(.body)
                     .foregroundStyle(.secondary)
@@ -214,7 +221,7 @@ struct OnboardingView: View {
                     .font(.title2)
                     .fontWeight(.bold)
 
-                Text("Use a gateway you trust. It receives your messages, transcripts and any photos you choose to share, and may forward them to its AI provider.")
+                Text((AppEdition.includesGlasses ? "Use a gateway you trust. It receives your messages, transcripts and any photos you choose to share, and may forward them to its AI provider." : "Use a gateway you trust. It receives your messages and transcripts and may forward them to its AI provider."))
                     .padding(.horizontal, 24)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -322,6 +329,10 @@ struct OnboardingView: View {
                 // Reads the stored token: a pasted one is committed first, and
                 // an emptied field is asked about before anything is tested.
                 guard tokenEditor.commit(to: settings) != .awaitingRemovalConfirmation else { return }
+                if settings.sharingNeedsReview, let scope = settings.sharingScope {
+                    sharingReview = scope
+                    return
+                }
                 Task {
                     await openClawService.checkConnection()
                     if openClawService.connectionState == .connected {
@@ -335,7 +346,7 @@ struct OnboardingView: View {
                             .tint(.white)
                             .scaleEffect(0.8)
                     }
-                    Text(connectionButtonText)
+                    Text(settings.sharingNeedsReview ? "Review sharing & connect" : connectionButtonText)
                         .font(.subheadline)
                         .fontWeight(.medium)
                 }
@@ -370,7 +381,7 @@ struct OnboardingView: View {
                     tokenEditor.commit(to: settings, askBeforeRemoving: false)
                     currentPage = 3
                 } label: {
-                    Text("Next")
+                    Text(settings.sharingNeedsReview ? "Set up later" : "Next")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
@@ -405,7 +416,7 @@ struct OnboardingView: View {
                     .font(.title2)
                     .fontWeight(.bold)
 
-                Text("Use text chat without microphone access. Voice and glasses are optional.")
+                Text((AppEdition.includesGlasses ? "Use text chat without microphone access. Voice and glasses are optional." : "Type without granting microphone access. Voice is optional."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -426,6 +437,7 @@ struct OnboardingView: View {
                     subtitle: "Transcribe questions locally or with Apple"
                 )
                 Divider().padding(.leading, 56)
+                #if !CLAWLENS_PHONE
                 permissionRow(
                     icon: "antenna.radiowaves.left.and.right",
                     color: .gray,
@@ -433,11 +445,12 @@ struct OnboardingView: View {
                     subtitle: "Connect to Meta glasses"
                 )
                 Divider().padding(.leading, 56)
+                #endif
                 permissionRow(
                     icon: "network",
                     color: .green,
                     title: "Local Network",
-                    subtitle: "Reach your gateway and glasses over Wi-Fi"
+                    subtitle: (AppEdition.includesGlasses ? "Reach your gateway and glasses over Wi-Fi" : "Reach a gateway on your Wi-Fi network")
                 )
             }
             .background(Color(.secondarySystemGroupedBackground))
@@ -445,7 +458,7 @@ struct OnboardingView: View {
             .modifier(GlassCardModifier())
             .padding(.horizontal, 24)
 
-            Text("Automatic device actions and photos with voice questions start off. You can opt in under Settings → Assistant.")
+            Text((AppEdition.includesGlasses ? "Automatic device actions and photos with voice questions start off. You can opt in under Settings → Assistant." : "Automatic device actions start off. You can opt in under Settings → Assistant."))
                 .padding(.horizontal, 24)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -506,7 +519,7 @@ struct OnboardingView: View {
                     .font(.title)
                     .fontWeight(.bold)
 
-                Text(settings.gatewayAddress.isEmpty ? "Add your gateway in Settings → Connections to start chatting." : "Start chatting on your phone. Pair smart glasses anytime in the Glasses tab.")
+                Text(settings.hasGatewayConsent ? (AppEdition.includesGlasses ? "Start chatting on your phone. Pair smart glasses anytime in the Glasses tab." : "Start chatting with your assistant.") : "Set up your gateway and review AI sharing in Settings → Connections to start chatting.")
                     .padding(.horizontal, 24)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -577,7 +590,7 @@ struct OnboardingView: View {
     static func finish(_ settings: AppSettings, gatewayConnected: Bool, dial: () -> Void) {
         settings.hasCompletedOnboarding = true
         let address = settings.gatewayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !address.isEmpty, !gatewayConnected else { return }
+        guard !address.isEmpty, settings.hasGatewayConsent, !gatewayConnected else { return }
         dial()
     }
 

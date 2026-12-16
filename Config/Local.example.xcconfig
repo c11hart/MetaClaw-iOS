@@ -1,7 +1,14 @@
 // Copy to Local.xcconfig and edit only the copy. Choose a unique reverse-DNS ID.
 CLAWLENS_BUNDLE_ID = org.example.MyClawLens
+// Override this separately if the phone app has its own registered identifier.
+CLAWLENS_PHONE_BUNDLE_ID = org.example.MyClawLens.phone
+// Lowercase hostname serving /privacy/, /terms/ and /support/ over HTTPS.
+CLAWLENS_SITE_HOST =
 DEVELOPMENT_TEAM =
 
-// Keep these defaults for Developer Mode. Use your own registration for attestation.
+// Keep these defaults for Developer Mode. For production, follow docs/REGISTRATION.md.
+// Supply a bare lowercase domain only. The callback path is fixed at /wearables.
+META_REGISTRATION_MODE = developer
+META_UNIVERSAL_LINK_HOST =
 META_APP_ID = 0
 META_CLIENT_TOKEN =

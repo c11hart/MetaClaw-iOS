@@ -3,6 +3,65 @@ import UIKit
 import MWDATCore
 import MWDATCamera
 
+/// The callback declared in MWDAT must agree with this build's registration
+/// mode. An incomplete production configuration cannot fall back to a scheme.
+nonisolated struct WearablesCallback: Sendable {
+    static let current = WearablesCallback(info: Bundle.main.infoDictionary ?? [:])
+
+    let endpoint: String
+    private let developerScheme: String?
+
+    init?(info: [String: Any]) {
+        guard let sdk = info["MWDAT"] as? [String: Any],
+              let callback = sdk["AppLinkURLScheme"] as? String,
+              let appID = sdk["MetaAppID"] as? String,
+              let bundleID = info["CFBundleIdentifier"] as? String, !bundleID.isEmpty
+        else { return nil }
+        let host = info["ClawLensUniversalLinkHost"] as? String ?? ""
+        let clientToken = sdk["ClientToken"] as? String ?? ""
+        switch info["ClawLensRegistrationMode"] as? String {
+        case "developer":
+            guard appID == "0", clientToken.isEmpty, host.isEmpty,
+                  callback == "\(bundleID)://" else { return nil }
+            developerScheme = bundleID
+        case "production":
+            guard let team = sdk["TeamID"] as? String,
+                  !team.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !clientToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  appID.range(of: #"\A[1-9][0-9]*\z"#, options: .regularExpression) != nil,
+                  Self.validHost(host),
+                  callback == "https://\(host)/wearables" else { return nil }
+            developerScheme = nil
+        default:
+            return nil
+        }
+        endpoint = callback
+    }
+
+    /// Require a bare lowercase DNS name. Do not let a port, user, path,
+    /// wildcard, or query parameter in a build setting change the endpoint.
+    private static func validHost(_ host: String) -> Bool {
+        let dns = #"\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\z"#
+        return host.utf8.count <= 253 && host.range(of: dns, options: .regularExpression) != nil
+    }
+
+    func accepts(_ url: URL) -> Bool {
+        guard url.baseURL == nil,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.fragment == nil, parts.user == nil, parts.password == nil, parts.port == nil,
+              let actions = parts.queryItems?.filter({ $0.name == "metaWearablesAction" }),
+              actions.count == 1, let action = actions[0].value,
+              !action.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return false }
+        if let developerScheme {
+            return parts.scheme?.caseInsensitiveCompare(developerScheme) == .orderedSame
+        }
+        // Match the complete HTTPS endpoint up to the query delimiter. Comparing
+        // before decoding also rejects path aliases such as /%77earables.
+        return url.absoluteString.hasPrefix(endpoint + "?")
+    }
+}
+
 @Observable
 final class GlassesConnectionManager {
     var connectionState: GlassesConnectionState = .disconnected
@@ -110,6 +169,11 @@ final class GlassesConnectionManager {
         // it is no longer describing the current run.
         isShutDown = false
         lifecycleEpoch &+= 1
+        guard WearablesCallback.current != nil else {
+            connectionState = .error("Invalid glasses setup")
+            lastError = "This build has incomplete or inconsistent Meta registration settings."
+            return
+        }
         do {
             try Wearables.configure()
         } catch WearablesError.alreadyConfigured {
@@ -194,7 +258,7 @@ final class GlassesConnectionManager {
             case .unauthorized:
                 lastError = "Meta AI didn’t authorize this build. For local testing, verify your Meta developer account and enable Developer Mode in Meta AI."
             case .configurationInvalid:
-                lastError = "Check the app’s Meta configuration and callback URL scheme in Xcode."
+                lastError = "Check the app’s Meta registration settings and callback URL in Xcode."
             case .networkUnavailable:
                 lastError = "Connect to the internet and try registering your glasses again."
             default:
@@ -207,11 +271,7 @@ final class GlassesConnectionManager {
 
     /// Only forward callbacks for this build. The SDK validates the action itself.
     nonisolated static func isWearablesCallback(_ url: URL) -> Bool {
-        guard let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty,
-              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              components.scheme?.caseInsensitiveCompare(bundleID) == .orderedSame
-        else { return false }
-        return components.queryItems?.contains { $0.name == "metaWearablesAction" } == true
+        WearablesCallback.current?.accepts(url) == true
     }
 
     @MainActor

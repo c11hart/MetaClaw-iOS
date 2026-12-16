@@ -33,7 +33,10 @@ RULES = {
         r'(?:\[[^\]\n]+\])*"?[ \t]*=[ \t]*"?(?!0\b)[a-zA-Z0-9_-]+'
     ),
     "personal bundle identifier": re.compile(
-        r'\b(?:CLAWLENS_BUNDLE_ID|PRODUCT_BUNDLE_IDENTIFIER)\b[ \t]*=[ \t]*"?(?!org\.example\.)[a-zA-Z0-9_-]+\.'
+        r'\b(?:CLAWLENS_(?:PHONE_)?BUNDLE_ID|PRODUCT_BUNDLE_IDENTIFIER)\b[ \t]*=[ \t]*"?(?!org\.example\.)[a-zA-Z0-9_-]+\.'
+    ),
+    "literal release host": re.compile(
+        r'\b(?:META_UNIVERSAL_LINK_HOST|CLAWLENS_SITE_HOST)\b[ \t]*=[ \t]*"?[a-zA-Z0-9_-]+\.'
     ),
     "literal service credential": re.compile(
         r'\b[A-Z_]*(?:API_KEY|GATEWAY_TOKEN|CLIENT_SECRET|PASSWORD)\b[ \t]*=[ \t]*"?[A-Za-z0-9_./+|-]{8,}'
@@ -81,7 +84,12 @@ def findings(path, data):
         yield "unreviewed binary file"
         return
 
-    if path.name == "Info.plist":
+    if path == Path("Config/Phone/Info.plist"):
+        info = plistlib.loads(data)
+        if any(key in info for key in ("MWDAT", "UISupportedExternalAccessoryProtocols",
+                                       "NSCameraUsageDescription", "NSBluetoothAlwaysUsageDescription")):
+            yield "phone target must have no wearables keys"
+    elif path.name == "Info.plist":
         try:
             sdk = plistlib.loads(data).get("MWDAT", {})
             if any(sdk.get(k) != v for k, v in SDK_SETTINGS.items()):

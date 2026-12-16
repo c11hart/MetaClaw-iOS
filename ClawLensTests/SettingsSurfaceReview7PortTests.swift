@@ -95,6 +95,8 @@ struct SettingsHubNavigationTests {
             ("AirPods", .voice), ("microphone", .voice),
             ("bot name", .assistant), ("personality", .assistant), ("system prompt", .assistant),
             ("wake word", .assistant), ("version", .about),
+            ("AI sharing", .connections), ("Privacy Policy", .about),
+            ("Terms of Use", .about), ("support", .about),
             ("photos", .assistant), ("camera", .assistant), ("privacy", .assistant), ("device actions", .assistant)
         ]
         for (query, category) in searches {
@@ -288,12 +290,11 @@ struct OnboardingFinishTests {
     }
 
     @Test func startDialsAConfiguredGatewayThatNothingHasConnected() {
-        // The first-run path: address and token typed, Test Connection
-        // skipped. The launch task found no address, and nothing else dials
-        // before the first chat.
+        // The user has approved sharing, but there is no live socket yet.
         let (settings, store, name) = scratch()
         defer { store.removePersistentDomain(forName: name) }
         settings.gatewayAddress = "192.168.1.50:18789"
+        settings.approveSharing(for: settings.sharingScope!)
         var dials = 0
         OnboardingView.finish(settings, gatewayConnected: false) { dials += 1 }
         #expect(settings.hasCompletedOnboarding)
@@ -319,6 +320,7 @@ struct OnboardingFinishTests {
         let (settings, store, name) = scratch()
         defer { store.removePersistentDomain(forName: name) }
         settings.gatewayAddress = "https://gateway.example.com"
+        settings.approveSharing(for: settings.sharingScope!)
         var dials = 0
         OnboardingView.finish(settings, gatewayConnected: true) { dials += 1 }
         #expect(settings.hasCompletedOnboarding)

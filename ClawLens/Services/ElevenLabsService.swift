@@ -148,6 +148,7 @@ final class ElevenLabsService: NSObject, AVAudioPlayerDelegate {
     func speak(_ text: String) async throws {
         try Task.checkCancellation()
         guard !text.isEmpty else { return }
+        guard let approval = settings.elevenLabsApprovedAt else { throw ElevenLabsError.sharingNotApproved }
         // Flush any in-flight playback + its waiter before starting anew.
         stopSpeaking()
         let generation = speechGeneration
@@ -181,7 +182,11 @@ final class ElevenLabsService: NSObject, AVAudioPlayerDelegate {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let fetch = Task { try await urlSession.data(for: request) }
+        let fetch = Task { @MainActor [settings, urlSession] in
+            try Task.checkCancellation()
+            guard settings.elevenLabsApprovedAt == approval else { throw CancellationError() }
+            return try await urlSession.data(for: request)
+        }
         inFlightFetch = fetch
         let data: Data
         let response: URLResponse
@@ -199,7 +204,7 @@ final class ElevenLabsService: NSObject, AVAudioPlayerDelegate {
             throw error
         }
         if generation == speechGeneration { inFlightFetch = nil }
-        guard generation == speechGeneration else { throw CancellationError() }
+        guard generation == speechGeneration, settings.elevenLabsApprovedAt == approval else { throw CancellationError() }
         try Task.checkCancellation()
 
         guard let httpResponse = response as? HTTPURLResponse else {
@@ -341,6 +346,7 @@ final class ElevenLabsService: NSObject, AVAudioPlayerDelegate {
 // MARK: - Errors
 
 enum ElevenLabsError: LocalizedError {
+    case sharingNotApproved
     case noAPIKey
     case noVoiceID
     case unauthorized
@@ -351,6 +357,7 @@ enum ElevenLabsError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .sharingNotApproved: "Allow sharing text with ElevenLabs in Voice settings first."
         case .noAPIKey: "ElevenLabs API key not configured."
         case .noVoiceID: "ElevenLabs voice ID not configured."
         case .unauthorized: "Invalid ElevenLabs API key."
