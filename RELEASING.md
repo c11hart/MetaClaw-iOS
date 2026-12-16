@@ -1,22 +1,22 @@
 # Releasing ClawLens
 
-Three decisions are independent. The source release includes both schemes. The proposed App Store release uses **ClawLensPhone**. Keep the **ClawLens** glasses binary on hold pending [Meta clarification](docs/META-REVIEW.md). Neither a simulator pass nor a local archive is distribution approval.
+**The current release is source only.** The full **ClawLens** scheme is the primary build. Keep both app distribution paths paused until the [Meta SDK questions](docs/META-REVIEW.md) are resolved and distribution is approved. The phone-only scheme remains available to developers.
 
 ## GitHub source
 
 - [ ] Confirm permission to publish the original work under [MIT](LICENSE), check attribution and review the [DAT terms](https://wearables.developer.meta.com/terms/). Distribute only the source and package pin. Xcode downloads dependencies separately.
 - [ ] Inspect `git status --short`, `git diff --cached`, `git log --all --format=fuller`, branches and tags. Check the public owner name, issues, actions, artifacts, release assets and repository settings before changing visibility. Public commits and hosting account activity can identify contributors.
-- [ ] Run `git diff --cached --check` and `python3 scripts/check-release.py`. The checker scans the entire index. Review every revision separately for personal content and credentials, including screenshots and commit metadata.
-- [ ] Use a clean checkout without local settings. Run the [simulator tests](README.md#development) and check both archives as below. Verify that onboarding has no preset gateway or account, and that sharing, automatic actions and automatic photos start off.
-- [ ] Read the [draft release notes](CHANGELOG.md), record the exact environments and remaining limitations, and inspect a source-only archive. After release approval, publish the reviewed revision and use that same revision for the tag and release notes.
+- [ ] Run `git diff --cached --check` and `python3 scripts/check-release.py --history` in a full clone with all intended refs. This checks the index and each distinct file version across locally reachable commits. Inspect history, messages, author identities and the actual screenshots separately.
+- [ ] Use a clean checkout without local settings. Follow the [simulator demo](README.md#try-the-simulator-demo), then run the [tests](CONTRIBUTING.md#run-checks). Verify that onboarding has no preset gateway or account, and that sharing, automatic actions and automatic photos start off.
+- [ ] Read the [draft release notes](CHANGELOG.md), record the exact environments and remaining limitations, and inspect a source-only archive. Verify that private vulnerability reporting or another private contact route is available at launch. Publish only after explicit approval of the owner, visibility and reviewed revision. Keep any release tag and notes aligned with that revision.
 
 ```sh
-mkdir -p .release
-git archive --format=zip --prefix=ClawLens-iOS-0.1.0/ -o .release/ClawLens-iOS-0.1.0-source.zip HEAD
-unzip -tq .release/ClawLens-iOS-0.1.0-source.zip
+mkdir -p .release/github
+git archive --format=zip --prefix=ClawLens-iOS-0.1.0/ -o .release/github/ClawLens-iOS-0.1.0-source.zip HEAD
+unzip -tq .release/github/ClawLens-iOS-0.1.0-source.zip
 ```
 
-## Check Release archives locally
+## Optional device archive checks
 
 Run on a Mac with the selected Xcode toolchain. The following checks inspect unsigned device archives, including the embedded frameworks, permissions, legal resources and app privacy manifest. Use an empty output directory.
 
@@ -32,7 +32,11 @@ python3 scripts/audit-archive.py "$out/ClawLensPhone.xcarchive" --edition phone
 python3 scripts/audit-archive.py "$out/ClawLens.xcarchive" --edition glasses
 ```
 
-## Prepare public URLs
+## Deferred distribution work
+
+Keep the following steps for a future signed distribution. They are outside the GitHub source release.
+
+### Prepare public URLs
 
 The app contains offline [policy and help text](ClawLens/Information/). Review it against the actual publisher, services, retention and support process. Run the preview commands below. Open the resulting `index.html` files locally. Preview pages are visibly marked and lack a contact address.
 
@@ -43,7 +47,7 @@ python3 scripts/build-site.py --glasses --preview --out .release/glasses-site
 
 For deployment, set `CLAWLENS_SUPPORT_EMAIL` in your environment to a monitored public mailbox. Run `python3 scripts/build-site.py --out .release/public` for the phone site. Add `--glasses` for the glasses policy. Use a different output directory and host for each edition if publishing both. Serve only the generated public directory over HTTPS. Set `CLAWLENS_SITE_HOST` in the ignored `Config/Local.xcconfig` to the matching bare hostname. Verify the homepage, `/support/`, `/privacy/`, `/terms/`, contact link and in-app links from an external network. Never upload the entire `.release` directory.
 
-## iPhone App Store candidate
+### iPhone App Store candidate
 
 - [ ] Use the **ClawLensPhone** scheme. Confirm the publisher, name availability, territories and app identifier. Set the registered `CLAWLENS_PHONE_BUNDLE_ID`, signing team, site host and release version. Create an App Store Connect record for that exact identifier. Keep review credentials out of the app.
 - [ ] Follow [review access](docs/REVIEW-ACCESS.md) to prepare a reachable, isolated OpenClaw gateway and model. Confirm pairing from a fresh device, meaningful multi-turn answers, reconnection, refusal and revocation of sharing, credential rotation and changes to the gateway and model. Confirm prior messages stay out of new requests.
@@ -51,7 +55,7 @@ For deployment, set `CLAWLENS_SUPPORT_EMAIL` in your environment to a monitored 
 - [ ] Finish the [listing, privacy worksheet, screenshots and reviewer notes](docs/APP-STORE.md). Reconcile the archive privacy report with the services in use. Confirm age rating, export compliance, content rights, contact details and service terms. Replace every private placeholder in App Store Connect.
 - [ ] In Xcode, archive the signed release for a device. Run `python3 scripts/audit-archive.py "$SIGNED_ARCHIVE" --edition phone --store` on that archive. Check signing, profiles and distribution settings in Organizer. Validate the build and test the exact version through TestFlight before a public release. Upload and submit only with release approval.
 
-## Glasses distribution
+### Glasses distribution
 
 - [ ] Resolve the [iOS SDK questions](docs/META-REVIEW.md), verify the [production registration](docs/REGISTRATION.md) and check the Meta project, app capabilities and release channel. The local store check conservatively blocks unresolved ExternalAccessory linkage. It cannot grant or predict Apple approval.
 - [ ] On supported hardware, test registration with Developer Mode off, disconnection, recovery, camera permission denial, streaming, manual and automatic photos, revocation and display output. Record what actually reaches each provider. Review applicable permissions, terms and privacy disclosures.

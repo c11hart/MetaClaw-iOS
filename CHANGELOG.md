@@ -1,6 +1,6 @@
 # ClawLens release notes
 
-## 0.1.0 · Source release candidate
+## 0.1.0 · GitHub source candidate
 
 ClawLens connects an iPhone to an OpenClaw gateway you choose. Ask by text or voice, hear replies, name your assistant and optionally enable device actions. You supply the gateway and model. A local simulator example can demonstrate a scripted exchange without a live account.
 
@@ -9,4 +9,10 @@ ClawLens connects an iPhone to an OpenClaw gateway you choose. Ask by text or vo
 - Both builds ask before connecting to a gateway. Changing the destination, token or model requires a fresh review. Device actions and optional ElevenLabs speech have separate controls.
 - Privacy, terms and support are available offline. The repository includes simulator tests, a loopback gateway for development and scripts for inspecting device archives.
 
-Start with the [setup guide](README.md) and [data flows](PRIVACY.md). The deployment target is iOS 26.2. This candidate contains source code only. Signed device behavior, live gateway compatibility, glasses hardware and store approval require separate validation. Read the [current Meta distribution assessment](docs/META-REVIEW.md) before distributing a glasses-enabled build.
+### Try it
+
+Open `ClawLens.xcodeproj`, choose **ClawLens** and follow the [simulator demo](README.md#try-the-simulator-demo). It includes a scripted train question so you can check pairing and chat before supplying any credentials. For your own setup, read [what leaves the phone](PRIVACY.md).
+
+### Compatibility and limits
+
+The deployment target is iOS 26.2. Simulator checks used Xcode 27.3 and iOS 27.2. This package contains source only. Signed installs, live gateway compatibility, real voice routing and physical glasses still need device validation. Store distribution is paused pending [Meta SDK clarification](docs/META-REVIEW.md).

@@ -2,10 +2,11 @@
 """Check the full Git index for common release mistakes. Run after staging.
 
 This reads the blobs that would be committed, including unchanged tracked files.
-It does not inspect history, untracked files, or unstaged edits. Review the diff
-and the intended commit identity as well.
+Pass --history to also scan every file version reachable through local refs.
+Review untracked files, unstaged edits, author identities and messages separately.
 """
 
+import argparse
 import os
 from pathlib import Path
 import plistlib
@@ -84,15 +85,15 @@ def findings(path, data):
         yield "unreviewed binary file"
         return
 
-    if path == Path("Config/Phone/Info.plist"):
-        info = plistlib.loads(data)
-        if any(key in info for key in ("MWDAT", "UISupportedExternalAccessoryProtocols",
-                                       "NSCameraUsageDescription", "NSBluetoothAlwaysUsageDescription")):
-            yield "phone target must have no wearables keys"
-    elif path.name == "Info.plist":
+    if path.name == "Info.plist":
         try:
-            sdk = plistlib.loads(data).get("MWDAT", {})
-            if any(sdk.get(k) != v for k, v in SDK_SETTINGS.items()):
+            info = plistlib.loads(data)
+            sdk = info.get("MWDAT", {})
+            if path == Path("Config/Phone/Info.plist"):
+                if any(key in info for key in ("MWDAT", "UISupportedExternalAccessoryProtocols",
+                                               "NSCameraUsageDescription", "NSBluetoothAlwaysUsageDescription")):
+                    yield "phone target must have no wearables keys"
+            elif any(sdk.get(k) != v for k, v in SDK_SETTINGS.items()):
                 yield "Meta configuration must use build settings"
         except (ValueError, AttributeError, ExpatError, plistlib.InvalidFileException):
             yield "invalid Info.plist"
@@ -121,28 +122,64 @@ def git(*args):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--history", action="store_true", help="Also scan snapshots reachable from local Git refs")
+    args = parser.parse_args()
     entries = git("ls-files", "--stage", "-z").split(b"\x00")[:-1]
     if not entries:
         sys.exit("Nothing to check. Stage the release files first.")
+    if args.history and git("rev-parse", "--is-shallow-repository").strip() == b"true":
+        sys.exit("History check needs a full clone.")
+    commits = git("rev-list", "--all").decode().splitlines() if args.history else []
+    seen = set()
     failed = False
-    for entry in entries:
-        metadata, name = entry.split(b"\t", 1)
-        mode, oid, stage = metadata.decode("ascii").split()
-        path = Path(os.fsdecode(name))
-        if PRIVATE_PATH.search(str(path)):
-            print(f"{path}: user-specific, backup or credential file", file=sys.stderr)
-            failed = True
-            continue
-        if mode not in ("100644", "100755") or stage != "0":
-            print(f"{path}: check symlink, submodule or unresolved merge", file=sys.stderr)
-            failed = True
-            continue
-        for issue in findings(path, git("cat-file", "blob", oid)):
-            print(f"{path}: {issue}", file=sys.stderr)
-            failed = True
-    if failed:
+
+    # Keep one process for the file contents. Check the path and mode as well
+    # as the object ID so a rename or mode change cannot hide a violation.
+    with subprocess.Popen(["git", "cat-file", "--batch"], cwd=ROOT, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as objects:
+        def inspect(snapshot, rows):
+            nonlocal failed
+            for entry in rows:
+                metadata, name = entry.split(b"\t", 1)
+                mode, second, third = metadata.decode("ascii").split()
+                oid, stage = (second, third) if snapshot == "index" else (third, "0")
+                path = Path(os.fsdecode(name))
+                version = (name, mode, oid, stage)
+                if version in seen:
+                    continue
+                seen.add(version)
+                where = f"{snapshot[:12]} {path}"
+                if PRIVATE_PATH.search(str(path)):
+                    print(f"{where}: user-specific, backup or credential file", file=sys.stderr)
+                    failed = True
+                    continue
+                if mode not in ("100644", "100755") or stage != "0":
+                    print(f"{where}: check symlink, submodule or unresolved merge", file=sys.stderr)
+                    failed = True
+                    continue
+                objects.stdin.write(oid.encode("ascii") + b"\n")
+                objects.stdin.flush()
+                header = objects.stdout.readline().split()
+                if len(header) != 3 or header[1] != b"blob":
+                    sys.exit(f"Could not read Git blob for {where}")
+                data = objects.stdout.read(int(header[2]))
+                if objects.stdout.read(1) != b"\n":
+                    sys.exit(f"Truncated Git blob for {where}")
+                for issue in findings(path, data):
+                    print(f"{where}: {issue}", file=sys.stderr)
+                    failed = True
+
+        inspect("index", entries)
+        for commit in commits:
+            inspect(commit, git("ls-tree", "-r", "-z", commit).split(b"\x00")[:-1])
+        objects.stdin.close()
+    if objects.returncode or failed:
         sys.exit(1)
-    print(f"Checked {len(entries)} indexed files. No release hygiene issues detected.")
+    summary = f"{len(entries)} indexed files"
+    if args.history:
+        summary += f", {len(commits)} commits, {len(seen)} distinct file versions"
+    print(f"Checked {summary}. No release hygiene issues detected.")
 
 
 if __name__ == "__main__":

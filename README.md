@@ -1,83 +1,81 @@
 <p align="center">
-  <img src="ClawLens/Assets.xcassets/AppIcon.appiconset/ClawLens.png" width="96" alt="">
+  <img src="ClawLens/Assets.xcassets/AppIcon.appiconset/ClawLens.png" width="88" alt="">
 </p>
 
 # ClawLens for iOS
 
-ClawLens connects your iPhone to your own [OpenClaw](https://docs.openclaw.ai/) gateway. Type a question, speak it, or ask about a photo from compatible Meta glasses. The phone works on its own for text and voice.
+Talk to your own [OpenClaw](https://docs.openclaw.ai/) assistant from your iPhone or ask about what you see through compatible Meta glasses. For example, with **Photos with voice questions** enabled, start a stream, point the camera at a plant label and ask how often to water it. Hear the answer on your phone or read it on a supported lens display.
 
-- Choose a name and wake word. The default is **Nova**.
-- Hear replies with the iOS voice or connect your own ElevenLabs account.
-- Pair compatible glasses for camera questions and, on supported models, a lens display.
-- Opt into device actions such as creating reminders or checking your calendar. Review [what leaves the phone](PRIVACY.md) before enabling them.
+**Build from source in Xcode.** ClawLens is an independent iOS client. You supply the gateway and model. You can try a scripted conversation in the simulator without an account, keys or glasses. App Store distribution is on hold pending [Meta SDK guidance](docs/META-REVIEW.md).
 
-This is an independent developer project. The repository contains the iOS client, tests and setup instructions. You supply the gateway, model access and any hardware. There is no hosted service or preconfigured account.
+[Try the demo](#try-the-simulator-demo) · [Connect OpenClaw](#connect-a-gateway) · [Set up glasses](#run-on-an-iphone-with-glasses) · [Privacy](PRIVACY.md) · [Contribute](CONTRIBUTING.md)
 
-## Choose a build
+<p align="center">
+  <img src="docs/media/welcome.png" width="30%" alt="ClawLens welcome screen">
+  <img src="docs/media/conversation.png" width="30%" alt="Chat with Nova using text or the microphone">
+  <img src="docs/media/settings.png" width="30%" alt="Settings in dark mode with connections, voice, assistant and help">
+</p>
 
-| Shared scheme | What you can use | Distribution status |
-| --- | --- | --- |
-| **ClawLens** | iPhone and iPad client with optional Meta glasses, camera questions and supported lens displays | Developer build. [Meta’s iOS distribution warning](docs/META-REVIEW.md) still applies to DAT 1.1.1. |
-| **ClawLensPhone** | iPhone text, voice and optional device actions. No glasses, camera input or Meta SDK in the app. | Candidate for a separate App Store review. No public build is offered here. |
+*The full ClawLens scheme running in the iPhone simulator before pairing.*
 
-Both schemes build from this repository. Xcode may resolve DAT for the shared project even when building the phone scheme. The phone app excludes the SDK from its dependencies and archive.
+## What you can do
 
-## Try it in the simulator
+- **Chat by text or voice.** Choose your assistant’s name and wake word. The default is Nova. Use iOS speech or opt into ElevenLabs with your own credentials.
+- **Ask about a photo.** Select **Capture & Ask** to send a still image and “What do you see?” to a vision-capable model. To ask your own question aloud with a photo, opt into **Settings → Assistant → Photos with voice questions**. While streaming, that setting can send a new image with every spoken question.
+- **Choose what the assistant can access.** Device actions start off. If enabled, a model can request actions such as checking a calendar or creating a reminder without a new in-app prompt each time. [Review the data flows](PRIVACY.md) first.
 
-Use a Mac with Xcode and an iOS simulator. The deployment target is iOS 26.2. Development has been tested with Xcode 27.3.
+## Try the simulator demo
 
-1. Open `ClawLens.xcodeproj`. Allow Swift Package Manager to resolve the pinned [Meta Wearables Device Access Toolkit for iOS](https://github.com/meta/meta-wearables-dat-ios) (DAT 1.1.1). Review its [license](https://github.com/meta/meta-wearables-dat-ios/blob/1.1.1/LICENSE) before use.
-2. Select **ClawLensPhone** or **ClawLens** and an iPhone simulator. Press **Run**.
-3. Choose a name. Leave the gateway fields empty and tap **Next** to explore onboarding, settings and the composer. Sending a question requires a gateway. Glasses features require physical hardware. To try a scripted chat with no account, use the [local simulator gateway](docs/REVIEW-ACCESS.md#check-the-client-locally).
+Use a Mac with Xcode and an iOS 26.2 or newer simulator. The optional demo server was tested with Node.js 26.7.0. It has no npm dependencies.
+
+1. Download the source from **Code → Download ZIP** or clone the repository. Open `ClawLens.xcodeproj` in Xcode and let Swift Package Manager resolve the pinned [Meta Wearables DAT 1.1.1](https://github.com/meta/meta-wearables-dat-ios/tree/1.1.1).
+2. Select the **ClawLens** scheme and an iPhone simulator, then press **Run**. You can leave the gateway blank to browse the app. For a scripted chat, run this command from the repository root on the same Mac.
+
+   ```sh
+   node scripts/review-gateway/server.mjs
+   ```
+
+3. Enter the printed `127.0.0.1:<port>` address during onboarding or under **Settings → Connections**. Enter `fixture` as the token and leave **Model** blank. Use sample data only.
+4. Tap **Review sharing & connect**, check the destination, then **Allow sharing & connect**. Finish onboarding and ask “Which platform is my train on?” The local server always gives a sample answer mentioning **Platform 3**.
+5. Choose **Stop sharing** in Connections and press Control-C in the terminal. The server listens only on this Mac. Never expose it through a tunnel. It cannot serve a physical phone.
 
 ## Connect a gateway
 
-1. Use an OpenClaw gateway you administer. The client uses a protocol 4 WebSocket node connection and the [Chat Completions HTTP endpoint](https://docs.openclaw.ai/gateway/openai-http-api). Enable `gateway.http.endpoints.chatCompletions.enabled` on the gateway and ensure both transports reach it. For photos, select a model that accepts images.
-2. In **Settings → Connections**, enter the base address, for example `https://gateway.example.com`, then the gateway bearer token. Leave **Model** blank for `openclaw` or specify your agent with `openclaw/<agentId>`. The app adds `/v1/chat/completions` itself.
-3. Choose **Review sharing & connect**. Check which gateway and model will receive your data. Choose **Allow sharing & connect** only if you trust the gateway and its downstream services. If pairing is required, inspect `openclaw devices list` on the gateway and [approve the matching device](https://docs.openclaw.ai/cli/devices) with `openclaw devices approve <requestId>`. Reconnect and send a short text question. A connected socket alone does not check the HTTP endpoint.
+1. Use an OpenClaw gateway you administer. ClawLens uses a protocol 4 WebSocket connection for pairing and the [Chat Completions endpoint](https://docs.openclaw.ai/gateway/openai-http-api) for questions. Enable `gateway.http.endpoints.chatCompletions.enabled` and make sure both transports reach the gateway.
+2. Open **Settings → Connections**. Enter the HTTPS base address first, such as `https://gateway.example.com`, then your bearer token. Leave **Model** blank for `openclaw` or specify `openclaw/<agentId>`. The app adds `/v1/chat/completions`.
+3. Review the destination and model before approving sharing. If pairing is requested, inspect `openclaw devices list` and [approve only the matching device](https://docs.openclaw.ai/cli/devices) with `openclaw devices approve <requestId>`. Reconnect and send a short text question.
 
-Use **Settings → Connections → Stop sharing** to disconnect. Editing the gateway, token or model also requires fresh permission. Chat history stays on your device until you clear it. ElevenLabs has a separate sharing choice in **Voice & listening**. Find privacy, terms and support in **Settings → About**.
+**Treat your token as an administrator credential.** Use a trusted HTTPS address without credentials, redirects, query strings or fragments. Plain HTTP can expose both your token and your conversation. Keep tokens out of source, screenshots and issue reports.
 
-**Treat the token as an administrator credential.** Keep the gateway behind authenticated HTTPS on a trusted network. Use a direct address without credentials, redirects, query strings or fragments. Bare private addresses can use unencrypted HTTP and WebSocket connections, exposing the token and conversation on the network. Prefer an explicit HTTPS address with a trusted certificate.
+Changing the gateway, bearer token or model requires fresh approval. **Stop sharing** disconnects the gateway. **Clear Chat** removes local conversation history. ElevenLabs has its own switch under **Voice & listening**.
 
-## Run on an iPhone
+## Run on an iPhone with glasses
 
-Create your own ignored settings file before selecting a physical device.
+1. Copy the example configuration once. Edit only the ignored local copy.
 
-```sh
-cp Config/Local.example.xcconfig Config/Local.xcconfig
-```
+   ```sh
+   cp -n Config/Local.example.xcconfig Config/Local.xcconfig
+   ```
 
-- Set `DEVELOPMENT_TEAM` to your Apple team ID. Use a unique bundle ID for each scheme you sign.
-- For **ClawLensPhone**, set `CLAWLENS_PHONE_BUNDLE_ID` and run on your iPhone. No Meta registration is needed.
-- For **ClawLens**, set `CLAWLENS_BUNDLE_ID` and use an Apple development profile that supports **Hotspot Configuration** and **Access Wi-Fi Information**. The callback scheme follows the bundle ID.
-- For glasses development, pair the glasses in the Meta AI app and follow [Meta’s setup guide](https://wearables.developer.meta.com/docs/develop/) for developer verification and Developer Mode. Keep `META_APP_ID` at `0` and `META_CLIENT_TOKEN` empty for this mode. For an attested build use your own registration and matching app settings. Values compiled into an app can be extracted. Keep server secrets out of the build.
-- Run on the iPhone. Use the **Glasses** tab to connect. Start streaming before using **Capture & Ask**. Keep bystanders’ privacy in mind.
+2. Set `DEVELOPMENT_TEAM` and a unique `CLAWLENS_BUNDLE_ID`. The full scheme needs a profile supporting **Hotspot Configuration** and **Access Wi-Fi Information**. Keep `META_APP_ID` at `0` and the client token empty for Developer Mode.
+3. Follow [Meta’s setup guide](https://wearables.developer.meta.com/docs/develop/dat/getting-started-toolkit) to verify your developer account, pair the glasses in Meta AI and enable Developer Mode. See [registration details](docs/REGISTRATION.md) for callback settings.
+4. Run **ClawLens** on the iPhone. Connect your gateway and verify a typed question. Then choose **Glasses → Connect to Glasses**, complete the permission flow and tap **Start Stream**.
+5. Point at a non-sensitive object. Use **More actions → Capture & Ask** in chat, then **Stop Stream** when finished. Get permission before photographing anyone. For supported displays, enable **Show replies on the lens**.
 
-Developer Mode is for development. Distributing a build is a separate process. Follow the [production registration instructions](docs/REGISTRATION.md), review the [DAT terms](https://wearables.developer.meta.com/terms/) and [acceptable use policy](https://wearables.developer.meta.com/acceptable-use-policy/), and follow [Meta’s submission process](https://wearables.developer.meta.com/docs/develop/dat/submit-and-publish/). This source tree includes no production association domain or distribution approval.
+## Troubleshooting
+
+| Symptom | First check |
+| --- | --- |
+| No Glasses tab | Select **ClawLens**. The optional **ClawLensPhone** scheme excludes glasses, camera support and the Meta SDK from its archive. |
+| Demo prints no address | Check `node --version` against the tested version. Use the port printed on the latest launch. |
+| Connected but no answer | Pairing tests the socket. Check the HTTP endpoint, token, model and reverse proxy routing separately. |
+| Text works but photos fail | Check camera access, the live stream and whether the configured model accepts images. |
+| Registration does not return to the app | Verify Developer Mode, your signing team, bundle ID and the [callback configuration](docs/REGISTRATION.md). |
 
 ## Development
 
-Run unit and UI tests on a dedicated simulator. Use `xcrun simctl list devices available` to find its identifier and set `UDID` in your shell. The UI tests expect English and portrait orientation.
-
-```sh
-for suite in ClawLensTests ClawLensUITests; do
-  xcodebuild test -project ClawLens.xcodeproj -scheme ClawLens \
-    -destination "id=$UDID" -onlyUsePackageVersionsFromResolvedFile \
-    -parallel-testing-enabled NO -only-testing:"$suite" \
-    CODE_SIGNING_ALLOWED=NO || exit 1
-done
-```
-
-For the phone scheme, run the signed connection and chat test with Node.js on the simulator’s Mac. This uses fictional data on loopback and writes screenshots to an Xcode test result outside the project.
-
-```sh
-node --test scripts/review-gateway/server.test.mjs
-UDID="$UDID" RESULTS="$(mktemp -d)" scripts/test-phone
-```
-
-Run `python3 scripts/check-release.py` after staging changes. It checks the full Git index for common credential, signing, file and image metadata mistakes. Review the diff, commit identity and history separately. See the [release checklist](RELEASING.md) for device testing and distribution checks.
+The project was tested with Xcode 27.3 and an iOS 27.2 simulator. Real glasses, signed installs and live gateway behavior still require device validation. See [contributing and tests](CONTRIBUTING.md), [security reporting](SECURITY.md) and the [release notes](CHANGELOG.md).
 
 ## License
 
-Original ClawLens code and artwork are available under the [MIT License](LICENSE). Third-party software retains its own terms. Swift Package Manager downloads the Meta SDK separately. See the bundled [third-party notices](ClawLens/ThirdPartyNotices.txt).
+The [MIT License](LICENSE) covers original ClawLens code and artwork. Swift Package Manager downloads Meta’s SDK separately. Review the [SDK license](https://github.com/meta/meta-wearables-dat-ios/blob/1.1.1/LICENSE), [DAT terms](https://wearables.developer.meta.com/terms/), [acceptable use policy](https://wearables.developer.meta.com/acceptable-use-policy/) and [third-party notices](ClawLens/ThirdPartyNotices.txt).
