@@ -1,0 +1,20 @@
+Who handles your information
+MetaClaw is an independent iOS client. You choose an OpenClaw gateway. The app does not provide a hosted AI service, use advertising trackers or sell personal information. Your gateway operator and any services it calls have their own privacy practices. Check with the operator before connecting.
+
+Connecting and asking questions
+After you agree, the app sends the selected gateway credentials, pairing information, a device identifier derived from a public key, app version and locale. Each question can include your assistant instructions, text or transcript, model selection and up to 40 recent messages in the current session. Your gateway may send this information to third-party AI models or tools and keep logs. MetaClaw cannot control their retention, training or deletion policies. Use HTTPS. An unencrypted local connection can expose your token and messages.
+
+Voice and spoken replies
+Microphone and speech access are optional. Hands-free mode listens for your wake word while active. Apple may process audio, including speech before a wake word, when local recognition is unavailable. Transcribed questions go to the gateway. iOS speech is the default. If you choose ElevenLabs, it receives your API key, voice ID and text for synthesis, including private details in spoken answers.
+
+Device actions
+Automatic device actions start off. Enabling them lets a model request actions without further in-app confirmation each time. Contacts, calendar, location and nearby place results may go to your gateway and its providers. An action may create an event or reminder, set a timer or open another app. Third-party text can influence the model. Keep this option off unless you trust the gateway and its tools. iOS controls access to protected data.
+
+Local storage
+The app keeps up to 200 recent messages plus the system prompt as needed in a protected file marked for exclusion from backup. Answers may quote private data. App preferences include addresses, your custom prompt and a record of your sharing choice. The iOS Keychain stores tokens, device credentials and any ElevenLabs key. Keychain items may survive reinstalling the app.
+
+Your choices and deletion
+Use Settings → Connections → Stop sharing to end gateway sharing. Changing the address, token or model requires a new review. Old chat remains visible locally. Use Clear Chat to remove it. Remove saved connections individually, clear credentials and revoke devices on your gateway. Clear any ElevenLabs key separately. You can turn off hands-free mode and device actions in Settings or revoke permissions in iOS. These steps cannot undo actions already taken or delete records held by other services. Contact the gateway operator and relevant providers for those records.
+
+Questions
+See Settings → About → Support for help. Never send credentials or private transcripts in a support request.

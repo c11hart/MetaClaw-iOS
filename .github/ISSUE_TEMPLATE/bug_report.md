@@ -18,7 +18,7 @@ Describe what you expected and what you saw.
 
 ## Environment
 
-- ClawLens version or commit and Xcode scheme
+- MetaClaw version or commit and Xcode scheme
 - Xcode and iOS versions
 - Simulator or physical device
 - Local demo or live OpenClaw gateway and version, if known

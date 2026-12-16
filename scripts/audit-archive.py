@@ -27,7 +27,7 @@ def audit(app, edition, store):
 
     info = load_plist(app / "Info.plist")
     phone = edition == "phone"
-    name = "ClawLensPhone" if phone else "ClawLens"
+    name = "MetaClawPhone" if phone else "MetaClaw"
     check(info.get("CFBundleExecutable") == name, "Unexpected target executable")
     check(info.get("DTPlatformName") == "iphoneos", "Build for a device, not Simulator")
     check(not info.get("UISupportedExternalAccessoryProtocols"), "External accessory protocol declared")
@@ -57,7 +57,7 @@ def audit(app, edition, store):
     if phone:
         check(not sdk and not external, "Phone binary must exclude Meta and ExternalAccessory")
         for key in ("MWDAT", "CFBundleURLTypes", "NSCameraUsageDescription", "NSBluetoothAlwaysUsageDescription",
-                    "NSBonjourServices", "ClawLensRegistrationMode", "UIBackgroundModes"):
+                    "NSBonjourServices", "MetaClawRegistrationMode", "UIBackgroundModes"):
             check(key not in info, "Unexpected phone Info.plist key " + key)
         check(info.get("UIDeviceFamily") == [1], "Phone listing assumes iPhone only")
     else:
@@ -66,9 +66,9 @@ def audit(app, edition, store):
         check(info["MWDAT"]["Analytics"]["OptOut"] is True, "SDK analytics opt-out is missing")
         if store:
             check(not external, "Resolve the Meta iOS distribution warning before submitting a DAT build")
-            host = info.get("ClawLensUniversalLinkHost", "")
+            host = info.get("MetaClawUniversalLinkHost", "")
             dat = info["MWDAT"]
-            check(info.get("ClawLensRegistrationMode") == "production" and public_host(host)
+            check(info.get("MetaClawRegistrationMode") == "production" and public_host(host)
                   and dat.get("AppLinkURLScheme") == "https://" + host + "/wearables",
                   "Configure a production HTTPS callback")
             check(str(dat.get("MetaAppID", "")) not in ("", "0") and dat.get("ClientToken")
@@ -76,7 +76,7 @@ def audit(app, edition, store):
     if store:
         bundle = info.get("CFBundleIdentifier", "")
         check(bundle and not bundle.startswith("org.example."), "Set your registered bundle identifier")
-        check(public_host(info.get("ClawLensSiteHost")), "Configure the public policy and support website")
+        check(public_host(info.get("MetaClawSiteHost")), "Configure the public policy and support website")
         signature = subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], capture_output=True)
         check(signature.returncode == 0, "A valid signed build is required")
         ent = subprocess.run(["codesign", "-d", "--entitlements", ":-", str(app)], capture_output=True)

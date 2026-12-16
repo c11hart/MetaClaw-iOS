@@ -1,6 +1,6 @@
 # Review access
 
-ClawLens normally connects to a gateway supplied by the user. For a submission, prepare a separate, working OpenClaw service for the reviewer. The local simulator fixture below is only a development check. Its answers are scripted and it cannot be reached from the reviewer's device.
+MetaClaw normally connects to a gateway supplied by the user. For a submission, prepare a separate, working OpenClaw service for the reviewer. The local simulator fixture below is only a development check. Its answers are scripted and it cannot be reached from the reviewer's device.
 
 ## Check the client locally
 

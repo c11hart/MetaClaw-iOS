@@ -34,10 +34,10 @@ RULES = {
         r'(?:\[[^\]\n]+\])*"?[ \t]*=[ \t]*"?(?!0\b)[a-zA-Z0-9_-]+'
     ),
     "personal bundle identifier": re.compile(
-        r'\b(?:CLAWLENS_(?:PHONE_)?BUNDLE_ID|PRODUCT_BUNDLE_IDENTIFIER)\b[ \t]*=[ \t]*"?(?!org\.example\.)[a-zA-Z0-9_-]+\.'
+        r'\b(?:METACLAW_(?:PHONE_)?BUNDLE_ID|PRODUCT_BUNDLE_IDENTIFIER)\b[ \t]*=[ \t]*"?(?!org\.example\.)[a-zA-Z0-9_-]+\.'
     ),
     "literal release host": re.compile(
-        r'\b(?:META_UNIVERSAL_LINK_HOST|CLAWLENS_SITE_HOST)\b[ \t]*=[ \t]*"?[a-zA-Z0-9_-]+\.'
+        r'\b(?:META_UNIVERSAL_LINK_HOST|METACLAW_SITE_HOST)\b[ \t]*=[ \t]*"?[a-zA-Z0-9_-]+\.'
     ),
     "literal service credential": re.compile(
         r'\b[A-Z_]*(?:API_KEY|GATEWAY_TOKEN|CLIENT_SECRET|PASSWORD)\b[ \t]*=[ \t]*"?[A-Za-z0-9_./+|-]{8,}'

@@ -1,8 +1,8 @@
-# What ClawLens shares
+# What MetaClaw shares
 
-The **ClawLensPhone** app has no glasses or camera integration. The glasses and photo rows below apply only to the **ClawLens** scheme.
+The **MetaClawPhone** app has no glasses or camera integration. The glasses and photo rows below apply only to the **MetaClaw** scheme.
 
-ClawLens has no hosted backend of its own. Which services handle your information depends on your gateway, your model provider and the features you enable.
+MetaClaw has no hosted backend of its own. Which services handle your information depends on your gateway, your model provider and the features you enable.
 
 | Feature | What happens |
 | --- | --- |

@@ -1,6 +1,6 @@
-# Meta review for ClawLens
+# Meta review for MetaClaw
 
-**Scope** — the glasses-enabled `ClawLens` target only. The separate `ClawLensPhone` target excludes the Meta toolkit. Keep the glasses release pending until the intended use, registration, hardware behavior and distribution path have been verified.
+**Scope** — the glasses-enabled `MetaClaw` target only. The separate `MetaClawPhone` target excludes the Meta toolkit. Keep the glasses release pending until the intended use, registration, hardware behavior and distribution path have been verified.
 
 ## App Store decision · December 15, 2026
 
@@ -12,7 +12,7 @@ Before distribution, verify the organization and project in Wearables Developer 
 
 ## Proposed use and data flows
 
-ClawLens lets someone ask their own OpenClaw assistant about an object in front of them. For example, a person can point the glasses at a plant label, ask for the watering instructions, and hear the reply or read it on a supported display.
+MetaClaw lets someone ask their own OpenClaw assistant about an object in front of them. For example, a person can point the glasses at a plant label, ask for the watering instructions, and hear the reply or read it on a supported display.
 
 | Stage | What to declare and demonstrate |
 | --- | --- |
@@ -24,7 +24,7 @@ ClawLens lets someone ask their own OpenClaw assistant about an object in front 
 
 ## Resolve with Meta
 
-The [pinned iOS package](../ClawLens.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved) is DAT 1.1.1. Inspection of the SDK binary found linkage to Apple’s `ExternalAccessory` framework and a reference to `EAAccessoryManager`. The [app plist](../ClawLens/Info.plist) declares no `UISupportedExternalAccessoryProtocols` and no `external-accessory` background mode. SDK linkage alone does not establish how the framework is used at runtime.
+The [pinned iOS package](../MetaClaw.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved) is DAT 1.1.1. Inspection of the SDK binary found linkage to Apple’s `ExternalAccessory` framework and a reference to `EAAccessoryManager`. The [app plist](../MetaClaw/Info.plist) declares no `UISupportedExternalAccessoryProtocols` and no `external-accessory` background mode. SDK linkage alone does not establish how the framework is used at runtime.
 
 1. **Accessory review.** Does DAT 1.1.1 use an MFi accessory protocol on any supported hardware or OS? If so, which plist entries, manufacturer authorization or supporting evidence should the developer provide to Apple? If the linkage is unused for these flows, can Meta provide a written explanation or a build without it?
 2. **Privacy evidence.** No SDK-level `PrivacyInfo.xcprivacy` was found in the inspected artifacts. Can Meta provide a manifest or an inventory of collected data, required-reason API uses and supported versions? The app sets `MWDAT.Analytics.OptOut` to true. Confirm what registration, diagnostic or operational data still leaves the device with this setting. Compare [Meta’s analytics documentation](https://github.com/meta/meta-wearables-dat-ios) with the [app manifest](../PrivacyInfo.xcprivacy), the Xcode archive report and [Apple’s SDK requirements](https://developer.apple.com/support/third-party-SDK-requirements/).

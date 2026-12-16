@@ -65,10 +65,10 @@ while offset + 12 <= png.count {
     offset = end
 }
 if dark {
-    try asset.write(to: URL(fileURLWithPath: "docs/media/ClawLens-Dark.png"), options: .atomic)
+    try asset.write(to: URL(fileURLWithPath: "docs/media/MetaClaw-Dark.png"), options: .atomic)
 } else {
     for set in ["AppIcon.appiconset", "AppIcon-Display.imageset"] {
-        let url = URL(fileURLWithPath: "ClawLens/Assets.xcassets/\(set)/ClawLens.png")
+        let url = URL(fileURLWithPath: "MetaClaw/Assets.xcassets/\(set)/MetaClaw.png")
         try asset.write(to: url, options: .atomic)
     }
 }

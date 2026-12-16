@@ -1,22 +1,22 @@
-# ClawLens on the App Store
+# MetaClaw on the App Store
 
-Submission worksheet for the **ClawLensPhone** iPhone target, US English. The public name is **ClawLens**. Verify availability, rights and the signed archive before using this copy. Prepare one listing. Treat the glasses build as a possible future update, subject to review under [Apple’s guidelines, including 4.3](https://developer.apple.com/app-store/review/guidelines/#spam).
+Submission worksheet for the **MetaClawPhone** iPhone target, US English. The public name is **MetaClaw**. Verify availability, rights and the signed archive before using this copy. Prepare one listing. Treat the glasses build as a possible future update, subject to review under [Apple’s guidelines, including 4.3](https://developer.apple.com/app-store/review/guidelines/#spam).
 
 ## Product page
 
 | Field | Proposed value |
 | --- | --- |
-| Name | ClawLens |
+| Name | MetaClaw |
 | Subtitle | Talk to your own AI gateway |
 | Primary category | Productivity |
 | Price | Free |
 | Keywords | assistant,dictation,chat,prompts,reminders,calendar,speech,conversation,transcript,self-hosted |
-| Promotional text | Start a question by typing, then ask a follow-up out loud. ClawLens connects your iPhone to the OpenClaw gateway you choose. |
+| Promotional text | Start a question by typing, then ask a follow-up out loud. MetaClaw connects your iPhone to the OpenClaw gateway you choose. |
 
 ### Description
 
 ```text
-Talk to your own OpenClaw assistant from your iPhone. ClawLens requires a working OpenClaw gateway, its access token and a model configured on that gateway.
+Talk to your own OpenClaw assistant from your iPhone. MetaClaw requires a working OpenClaw gateway, its access token and a model configured on that gateway.
 
 Type a question on the train. Later, tap the microphone and ask a follow-up. Read the answer in your conversation or hear a spoken reply. You can keep using text chat without microphone access.
 
@@ -29,7 +29,7 @@ Review the destination and model before connecting. Your gateway receives your p
 Optional device actions
 With your permission, your assistant can check your schedule, find a contact or add a reminder. Automatic actions start off. Once enabled, model replies can trigger actions without asking each time, and lookup results can go to your gateway. Only enable this for a gateway you trust.
 
-ClawLens is an independent client. Gateway hosting and AI service are separate. Your providers may charge for usage. Check important answers and actions for accuracy.
+MetaClaw is an independent client. Gateway hosting and AI service are separate. Your providers may charge for usage. Check important answers and actions for accuracy.
 ```
 
 Apple limits the [name and subtitle](https://developer.apple.com/help/app-store-connect/reference/app-information/app-information/) to 30 characters each. [Version field limits](https://developer.apple.com/help/app-store-connect/reference/app-information/platform-version-information/) are 170 characters for promotion, 4,000 characters for the description, 100 bytes for keywords and 4,000 bytes for review notes. Omit What’s New for the first release.
@@ -48,7 +48,7 @@ Capture the submitted build at [Apple’s accepted iPhone sizes](https://develop
 First complete [review access](REVIEW-ACCESS.md). Supply a live review-only service and verify access from a fresh device. Replace every bracketed item privately in App Store Connect. Include a reachable review contact. Give reviewers working access to optional integrations included in the build using dedicated, restricted credentials. Keep these out of source control. See [App Review guidelines 2.1 and 5.1](https://developer.apple.com/app-store/review/guidelines/).
 
 ```text
-ClawLens is an independent iPhone client for user-supplied OpenClaw gateways. There is no ClawLens account, purchase flow or bundled AI service. This build needs no accessory. It has no camera feature or background audio mode.
+MetaClaw is an independent iPhone client for user-supplied OpenClaw gateways. There is no MetaClaw account, purchase flow or bundled AI service. This build needs no accessory. It has no camera feature or background audio mode.
 
 Review gateway [HTTPS base URL]
 Review token [dedicated token]

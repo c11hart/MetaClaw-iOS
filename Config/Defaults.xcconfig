@@ -1,7 +1,7 @@
 // Shared defaults for Debug and Release. Override only in Config/Local.xcconfig.
-CLAWLENS_BUNDLE_ID = org.example.ClawLens
-CLAWLENS_PHONE_BUNDLE_ID = $(CLAWLENS_BUNDLE_ID).phone
-CLAWLENS_SITE_HOST =
+METACLAW_BUNDLE_ID = org.example.MetaClaw
+METACLAW_PHONE_BUNDLE_ID = $(METACLAW_BUNDLE_ID).phone
+METACLAW_SITE_HOST =
 META_REGISTRATION_MODE = developer
 META_UNIVERSAL_LINK_HOST =
 META_APP_ID = 0
@@ -9,12 +9,12 @@ META_CLIENT_TOKEN =
 #include? "Local.xcconfig"
 
 // Build the URL without a literal double slash, which starts an xcconfig comment.
-CLAWLENS_SLASH = /
-META_CALLBACK_developer = $(PRODUCT_BUNDLE_IDENTIFIER):/$(CLAWLENS_SLASH)
-META_CALLBACK_production = https:/$(CLAWLENS_SLASH)$(META_UNIVERSAL_LINK_HOST)/wearables
+METACLAW_SLASH = /
+META_CALLBACK_developer = $(PRODUCT_BUNDLE_IDENTIFIER):/$(METACLAW_SLASH)
+META_CALLBACK_production = https:/$(METACLAW_SLASH)$(META_UNIVERSAL_LINK_HOST)/wearables
 META_CALLBACK_URL = $(META_CALLBACK_$(META_REGISTRATION_MODE))
 
 // Local Developer Mode builds do not require an Associated Domains profile.
-CLAWLENS_ENTITLEMENTS_developer = ClawLens/ClawLens.entitlements
-CLAWLENS_ENTITLEMENTS_production = Config/Production.entitlements
-CLAWLENS_ENTITLEMENTS = $(CLAWLENS_ENTITLEMENTS_$(META_REGISTRATION_MODE))
+METACLAW_ENTITLEMENTS_developer = MetaClaw/MetaClaw.entitlements
+METACLAW_ENTITLEMENTS_production = Config/Production.entitlements
+METACLAW_ENTITLEMENTS = $(METACLAW_ENTITLEMENTS_$(META_REGISTRATION_MODE))

@@ -1,10 +1,10 @@
-# Registering ClawLens with Meta AI on iOS
+# Registering MetaClaw with Meta AI on iOS
 
-This guide covers the glasses-enabled ClawLens target. ClawLens starts registration from its Glasses tab. The Meta AI app returns a link to complete registration, permission requests or disconnection. SwiftUI delivers that link to the app, which checks its destination and forwards the original URL to the Meta SDK. The SDK validates the action.
+This guide covers the glasses-enabled MetaClaw target. MetaClaw starts registration from its Glasses tab. The Meta AI app returns a link to complete registration, permission requests or disconnection. SwiftUI delivers that link to the app, which checks its destination and forwards the original URL to the Meta SDK. The SDK validates the action.
 
 ## Developer Mode
 
-The public project defaults to Developer Mode for **both Debug and Release**. To sign a device build, copy [Local.example.xcconfig](../Config/Local.example.xcconfig) to the ignored `Config/Local.xcconfig`. Set `CLAWLENS_BUNDLE_ID` to your own reverse-DNS identifier and `DEVELOPMENT_TEAM` to your Apple developer team. Use a bundle identifier that is also a valid URL scheme, starting with a letter.
+The public project defaults to Developer Mode for **both Debug and Release**. To sign a device build, copy [Local.example.xcconfig](../Config/Local.example.xcconfig) to the ignored `Config/Local.xcconfig`. Set `METACLAW_BUNDLE_ID` to your own reverse-DNS identifier and `DEVELOPMENT_TEAM` to your Apple developer team. Use a bundle identifier that is also a valid URL scheme, starting with a letter.
 
 Keep `META_REGISTRATION_MODE = developer`, `META_APP_ID = 0` and leave `META_CLIENT_TOKEN` and `META_UNIVERSAL_LINK_HOST` empty. The app uses its own bundle identifier as the callback scheme. This mode requires no Associated Domains entitlement. Follow [Meta’s setup instructions](https://wearables.developer.meta.com/docs/develop/) to enable Developer Mode and pair your glasses.
 
@@ -20,7 +20,7 @@ Keep `META_REGISTRATION_MODE = developer`, `META_APP_ID = 0` and leave `META_CLI
   "applinks": {
     "details": [
       {
-        "appIDs": ["APP_ID_PREFIX.org.example.ClawLens"],
+        "appIDs": ["APP_ID_PREFIX.org.example.MetaClaw"],
         "components": [{ "/": "/wearables" }]
       }
     ]

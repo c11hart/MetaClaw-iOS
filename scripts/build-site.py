@@ -8,7 +8,7 @@ import re
 import shutil
 
 ROOT = Path(__file__).resolve().parent.parent
-INFO = ROOT / "ClawLens/Information"
+INFO = ROOT / "MetaClaw/Information"
 PAGES = {"privacy": "Privacy Policy", "terms": "Terms of Use", "support": "Support"}
 
 
@@ -46,18 +46,18 @@ def main():
     parser.add_argument("--glasses", action="store_true", help="Describe the glasses-enabled edition instead")
     parser.add_argument("--out", type=Path, default=ROOT / ".release/site")
     args = parser.parse_args()
-    email = os.environ.get("CLAWLENS_SUPPORT_EMAIL", "").strip()
+    email = os.environ.get("METACLAW_SUPPORT_EMAIL", "").strip()
     if args.preview:
         contact = "Add a support mailbox before publishing."
     else:
         if not re.fullmatch(r"[A-Za-z0-9_.+-]+@[a-z0-9.-]+\.[a-z]{2,}", email) or re.search(
             r"(?:@|\.)(?:example\.(?:com|org|net)|example|test|invalid)$", email
         ):
-            parser.error("Set CLAWLENS_SUPPORT_EMAIL to a monitored public mailbox or use --preview.")
+            parser.error("Set METACLAW_SUPPORT_EMAIL to a monitored public mailbox or use --preview.")
         contact = f'<a href="mailto:{escape(email)}">{escape(email)}</a>'
     out = args.out
     out.mkdir(exist_ok=True, parents=True)
-    shutil.copyfile(ROOT / "ClawLens/Assets.xcassets/AppIcon.appiconset/ClawLens.png", out / "icon.png")
+    shutil.copyfile(ROOT / "MetaClaw/Assets.xcassets/AppIcon.appiconset/MetaClaw.png", out / "icon.png")
     (out / "style.css").write_text(CSS)
     variant = "iOS with smart glasses" if args.glasses else "iPhone"
     pages = {"": ("Your OpenClaw assistant on " + variant + ".",
@@ -77,13 +77,13 @@ def main():
         path.mkdir(exist_ok=True, parents=True)
         (path / "index.html").write_text(f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} · ClawLens</title><link rel="icon" href="{prefix}icon.png">
+<title>{title} · MetaClaw</title><link rel="icon" href="{prefix}icon.png">
 <link href="{prefix}style.css" rel="stylesheet"></head>
-<body>{warning}<header><a class="brand" href="{prefix}{index}"><img alt="" width="44" height="44" src="{prefix}icon.png">ClawLens</a>
+<body>{warning}<header><a class="brand" href="{prefix}{index}"><img alt="" width="44" height="44" src="{prefix}icon.png">MetaClaw</a>
 <nav aria-label="Information">{nav}</nav></header>
-<main><small>ClawLens for {variant}</small><h1>{title}</h1>{body}
+<main><small>MetaClaw for {variant}</small><h1>{title}</h1>{body}
 <section><h2>Contact support</h2><p>{contact}</p></section></main>
-<footer>ClawLens · Independent OpenClaw client <a href="{prefix}support/{index}">Get help</a></footer></body></html>
+<footer>MetaClaw · Independent OpenClaw client <a href="{prefix}support/{index}">Get help</a></footer></body></html>
 """, encoding="utf-8")
     print("Generated 4 pages for " + variant + (" (preview)" if args.preview else ""))
 

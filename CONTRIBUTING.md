@@ -1,4 +1,4 @@
-# Contributing to ClawLens
+# Contributing to MetaClaw
 
 Start with the [simulator demo](README.md#try-the-simulator-demo). Use fictional data and a test gateway you control. You can work on chat, onboarding and settings without glasses. Camera capture, pairing and display changes need a real device for end-to-end verification.
 
@@ -6,11 +6,11 @@ Start with the [simulator demo](README.md#try-the-simulator-demo). Use fictional
 
 | Path | Purpose |
 | --- | --- |
-| `ClawLens/Models/` | Preferences, consent, messages and connection state |
-| `ClawLens/Services/` | Gateway pairing and chat, speech, device actions and glasses |
-| `ClawLens/Views/` | Onboarding, chat, glasses and settings |
-| `ClawLensTests/` | Unit tests and protocol fixtures |
-| `ClawLensUITests/` | Full app onboarding, conversation and settings tests |
+| `MetaClaw/Models/` | Preferences, consent, messages and connection state |
+| `MetaClaw/Services/` | Gateway pairing and chat, speech, device actions and glasses |
+| `MetaClaw/Views/` | Onboarding, chat, glasses and settings |
+| `MetaClawTests/` | Unit tests and protocol fixtures |
+| `MetaClawUITests/` | Full app onboarding, conversation and settings tests |
 | `scripts/review-gateway/` | Local scripted WebSocket and HTTP server |
 
 ## Run checks
@@ -26,8 +26,8 @@ If you change the release checker, run `python3 scripts/test-check-release.py`. 
 Create a dedicated iPhone simulator in Xcode. Use `xcrun simctl list devices available` to find its identifier. Set `UDID` in your shell to that identifier. Use English and portrait orientation. Run the suites separately so that two UI runners never compete for the same device.
 
 ```sh
-for suite in ClawLensTests ClawLensUITests; do
-  xcodebuild test -project ClawLens.xcodeproj -scheme ClawLens \
+for suite in MetaClawTests MetaClawUITests; do
+  xcodebuild test -project MetaClaw.xcodeproj -scheme MetaClaw \
     -destination "id=$UDID" -onlyUsePackageVersionsFromResolvedFile \
     -parallel-testing-enabled NO -only-testing:"$suite" \
     CODE_SIGNING_ALLOWED=NO || exit 1
