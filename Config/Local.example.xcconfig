@@ -1,0 +1,7 @@
+// Copy to Local.xcconfig and edit only the copy. Choose a unique reverse-DNS ID.
+CLAWLENS_BUNDLE_ID = org.example.MyClawLens
+DEVELOPMENT_TEAM =
+
+// Keep these defaults for Developer Mode. Use your own registration for attestation.
+META_APP_ID = 0
+META_CLIENT_TOKEN =

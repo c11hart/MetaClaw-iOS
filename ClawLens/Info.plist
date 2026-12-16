@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>fb-viewapp</string>
+	</array>
+	<key>MWDAT</key>
+	<dict>
+		<key>AppLinkURLScheme</key>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER)://</string>
+		<key>MetaAppID</key>
+		<string>$(META_APP_ID)</string>
+		<key>ClientToken</key>
+		<string>$(META_CLIENT_TOKEN)</string>
+		<key>TeamID</key>
+		<string>$(DEVELOPMENT_TEAM)</string>
+		<key>Analytics</key>
+		<dict>
+			<key>OptOut</key>
+			<true/>
+		</dict>
+	</dict>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Optional device actions can create events and send schedule details to your OpenClaw gateway for answers.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Optional device actions can add reminders to your lists.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Optional device actions can look up contact details and send them to your OpenClaw gateway.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Optional device actions can send your location or nearby places to your OpenClaw gateway and open directions.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Connect and control your compatible smart glasses over Bluetooth.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Capture a photo to include in a question to your OpenClaw gateway.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Listen for voice questions and, when hands-free mode is on, your chosen wake word.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Transcribe speech into questions for your gateway. Apple may process audio when on-device recognition is unavailable.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Connect to smart glasses over Wi-Fi and to an OpenClaw gateway on your network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_bonjour._tcp</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>bluetooth-central</string>
+		<string>audio</string>
+	</array>
+</dict>
+</plist>

@@ -1,0 +1,33 @@
+# Local signing, service configuration and credentials
+Config/Local.xcconfig
+*.local.xcconfig
+.env
+.env.*
+!.env.example
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.p8
+*.key
+*.pem
+*.cer
+*.secrets
+# Xcode and SwiftPM
+xcuserdata/
+*.xcuserstate
+*.backup
+DerivedData/
+build/
+.build/
+.swiftpm/
+*.xcresult/
+*.xcarchive/
+*.ipa
+*.dSYM/
+*.dSYM.zip
+SourcePackages/
+# Local tools
+.DS_Store
+__pycache__/
+*.log
+*.swp

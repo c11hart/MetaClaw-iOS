@@ -1,0 +1,5 @@
+// Simulator and Developer Mode defaults. Override in Config/Local.xcconfig.
+CLAWLENS_BUNDLE_ID = org.example.ClawLens
+META_APP_ID = 0
+META_CLIENT_TOKEN =
+#include? "Local.xcconfig"
