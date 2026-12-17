@@ -6,50 +6,75 @@ import Security
 // MARK: - Keychain Helper
 
 enum KeychainHelper {
-    private static let service = (Bundle.main.bundleIdentifier ?? "org.example.MetaClaw")
-    // Hosted tests must never load or replace a user's device credentials.
+    private static let service = Bundle.main.bundleIdentifier ?? "org.example.MetaClaw"
+    // Hosted tests never access a user's pairing credentials.
     static var testStorage: [String: Data]? = AppSettings.isRunningUnderTests ? [:] : nil
+    static var readRefusals: Set<String> = []
+    static var writeRefusals: Set<String> = []
 
-    static func save(key: String, data: Data) {
+    enum Failure: LocalizedError {
+        case read, write, malformed
+
+        var errorDescription: String? {
+            switch self {
+            case .read: "Pairing credentials are unavailable. Unlock this iPhone and try again."
+            case .write: "Could not save the pairing change. Unlock this iPhone and try again."
+            case .malformed: "The saved pairing credential is invalid. Pairing has stopped."
+            }
+        }
+    }
+
+    private static func query(key: String, legacy: Bool = false) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrAccount as String: key,
+            kSecAttrService as String: legacy ? "" : service
+        ]
+    }
+
+    static func save(key: String, data: Data, insertOnly: Bool = false) throws {
         if testStorage != nil {
+            guard !writeRefusals.contains(key), !insertOnly || testStorage?[key] == nil else {
+                throw Failure.write
+            }
             testStorage?[key] = data.isEmpty ? nil : data
             return
         }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: key,
-            kSecAttrService as String: service
-        ]
-        // Empty means erase — `deviceToken = nil` is the re-pairing recovery
-        // path, and it must genuinely clear the stale token or every reconnect
-        // re-presents a revoked one and approving on the gateway host never
-        // helps. Delete-then-return rather than delete-then-add-empty, so a
-        // zero-length item is never stored and read back as a real token.
-        guard !data.isEmpty else {
-            SecItemDelete(query as CFDictionary)
+        let item = query(key: key)
+        if data.isEmpty {
+            let status = SecItemDelete(item as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.write }
             return
         }
-        SecItemDelete(query as CFDictionary)
-        var addQuery = query
-        addQuery[kSecValueData as String] = data
-        // Defaults to `WhenUnlocked` otherwise, so any background launch fails
-        // to read the token. `ThisDeviceOnly` keeps it off other devices.
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(addQuery as CFDictionary, nil)
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        // Never erase a working token before its replacement is safely stored.
+        // A newly generated identity may only fill a genuinely empty slot.
+        if !insertOnly {
+            let status = SecItemUpdate(item as CFDictionary, attributes as CFDictionary)
+            if status == errSecSuccess { return }
+            guard status == errSecItemNotFound else { throw Failure.write }
+        }
+        let add = item.merging(attributes) { _, new in new }
+        guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { throw Failure.write }
     }
 
-    static func load(key: String) -> Data? {
-        if let testStorage { return testStorage[key] }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: key,
-            kSecAttrService as String: service,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
+    static func load(key: String, legacy: Bool = false) throws -> Data? {
+        if let testStorage {
+            let account = legacy ? "legacy." + key : key
+            guard !readRefusals.contains(account) else { throw Failure.read }
+            return testStorage[account]
+        }
+        var item = query(key: key, legacy: legacy)
+        item[kSecReturnData as String] = true
+        item[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
-        SecItemCopyMatching(query as CFDictionary, &result)
-        return result as? Data
+        let status = SecItemCopyMatching(item as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data else { throw Failure.read }
+        return data
     }
 }
 
@@ -99,61 +124,35 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
 
     // MARK: - Device Identity (Ed25519)
 
-    private var signingKey: Curve25519.Signing.PrivateKey {
-        let tag = "ai.metaclaw.ed25519"
-        // Try current storage (with service attribute)
-        if let data = KeychainHelper.load(key: tag),
-           let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: data) {
+    @ObservationIgnored var signingKeyAccount = "ai.metaclaw.ed25519"
+
+    @MainActor
+    private func loadSigningKey() throws -> Curve25519.Signing.PrivateKey {
+        let account = signingKeyAccount
+        func decode(_ data: Data) throws -> Curve25519.Signing.PrivateKey {
+            guard let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: data) else {
+                throw KeychainHelper.Failure.malformed
+            }
             return key
         }
-        // Fallback: try loading without service attribute (pre-migration storage)
-        if let data = Self.legacyKeychainLoad(key: tag),
-           let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: data) {
-            // Re-save under new format so future lookups work
-            KeychainHelper.save(key: tag, data: data)
-            #if DEBUG
-            print("[MetaClaw] Migrated signing key to new Keychain format")
-            #endif
-            return key
+        if let saved = try KeychainHelper.load(key: account) { return try decode(saved) }
+
+        // Only an explicit item-not-found allows migration or key generation.
+        let key: Curve25519.Signing.PrivateKey
+        if let legacy = try KeychainHelper.load(key: account, legacy: true) {
+            key = try decode(legacy)
+        } else {
+            key = Curve25519.Signing.PrivateKey()
         }
-        let key = Curve25519.Signing.PrivateKey()
-        KeychainHelper.save(key: tag, data: key.rawRepresentation)
+        try KeychainHelper.save(key: account, data: key.rawRepresentation, insertOnly: true)
         return key
-    }
-
-    /// Load from Keychain without kSecAttrService — matches pre-audit storage format.
-    private nonisolated static func legacyKeychainLoad(key: String) -> Data? {
-        guard !AppSettings.isRunningUnderTests else { return nil }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: key,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else { return nil }
-        return data
-    }
-
-    /// Device ID = SHA-256 hex of raw public key bytes
-    private var deviceID: String {
-        let pubKey = signingKey.publicKey.rawRepresentation
-        return SHA256.hash(data: pubKey)
-            .compactMap { String(format: "%02x", $0) }
-            .joined()
     }
 
     /// Normalize scheme aliases and a trailing root slash without conflating
     /// distinct ports, paths or secure/insecure gateways.
     static func deviceTokenKey(for endpoint: String) -> String {
         let address = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        var base = address
-        if base.hasPrefix("https://") { base = "wss://" + base.dropFirst(8) }
-        else if base.hasPrefix("http://") { base = "ws://" + base.dropFirst(7) }
-        else if !base.hasPrefix("ws://") && !base.hasPrefix("wss://") {
-            base = "\(isLocalNetworkHost(base) ? "ws" : "wss")://\(base)"
-        }
+        var base = gatewayEndpoint(address, chat: false)?.absoluteString ?? address
         if var components = URLComponents(string: base) {
             components.host = components.host?.lowercased()
             if components.path == "/" { components.path = "" }
@@ -165,14 +164,18 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
         return "ai.metaclaw.deviceToken.\(digest)"
     }
 
-    func deviceToken(for endpoint: String) -> String? {
-        guard let data = KeychainHelper.load(key: Self.deviceTokenKey(for: endpoint)),
-              let token = String(data: data, encoding: .utf8), !token.isEmpty else { return nil }
+    @MainActor
+    func deviceToken(for endpoint: String) throws -> String? {
+        guard let data = try KeychainHelper.load(key: Self.deviceTokenKey(for: endpoint)) else { return nil }
+        guard let token = String(data: data, encoding: .utf8), !token.isEmpty else {
+            throw KeychainHelper.Failure.malformed
+        }
         return token
     }
 
-    func setDeviceToken(_ token: String?, for endpoint: String) {
-        KeychainHelper.save(key: Self.deviceTokenKey(for: endpoint), data: Data((token ?? "").utf8))
+    @MainActor
+    func setDeviceToken(_ token: String?, for endpoint: String) throws {
+        try KeychainHelper.save(key: Self.deviceTokenKey(for: endpoint), data: Data((token ?? "").utf8))
     }
 
     init(settings: AppSettings) {
@@ -401,17 +404,22 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
         let scopes = ""  // empty for node role
         let token = bearer
 
+        // One persisted Ed25519 key owns every identity field in this frame.
+        let signingKey = try loadSigningKey()
+        let publicKey = signingKey.publicKey.rawRepresentation
+        let deviceID = SHA256.hash(data: publicKey).map { String(format: "%02x", $0) }.joined()
+
         // v2 signature payload: v2|deviceId|clientId|clientMode|role|scopes|signedAtMs|token|nonce
         let signPayload = "v2|\(deviceID)|\(clientId)|\(clientMode)|\(role)|\(scopes)|\(now)|\(token)|\(nonce)"
 
-        let pubKeyBase64 = signingKey.publicKey.rawRepresentation.base64EncodedString()
+        let pubKeyBase64 = publicKey.base64EncodedString()
         let signatureData = try signingKey.signature(for: Data(signPayload.utf8))
         let signatureBase64 = signatureData.base64EncodedString()
 
         var authDict: [String: Any] = [
             "token": token
         ]
-        if let dt = deviceToken(for: endpoint) {
+        if let dt = try deviceToken(for: endpoint) {
             authDict["deviceToken"] = dt
         }
 
@@ -469,7 +477,7 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
             if let resPayload = responseJSON["payload"] as? [String: Any],
                let auth = resPayload["auth"] as? [String: Any],
                let dt = auth["deviceToken"] as? String {
-                setDeviceToken(dt, for: endpoint)
+                try setDeviceToken(dt, for: endpoint)
             }
             return
         }
@@ -479,7 +487,7 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
             let message = error["message"] as? String ?? ""
             if Self.isPairingRefusal(code: code, message: message) {
                 // Clear stale device token so re-pairing can succeed
-                setDeviceToken(nil, for: endpoint)
+                try setDeviceToken(nil, for: endpoint)
                 throw OpenClawError.serverError(
                     statusCode: 1008,
                     message: "Device not paired. On your Mac, run: openclaw devices approve"
@@ -864,8 +872,7 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
     // TLS: system default validation. The old accept-any-certificate override
     // was removed — it let an active MITM on any network read the gateway
     // token and all traffic. Remote gateways should use real TLS (e.g.
-    // Tailscale Serve); LAN setups use plain http/ws under the ATS
-    // local-networking exception rather than broken TLS.
+    // Tailscale Serve). Local cleartext is an explicit opt-in.
 
     // MARK: - URL Builders
 
@@ -881,9 +888,9 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
               let scheme = parts.scheme?.lowercased(),
               ["https", "wss", "http", "ws"].contains(scheme)
         else { return nil }
-        let local = isLocalNetworkHost(host)
-        let plain = explicit ? (scheme == "http" || scheme == "ws") : local
-        guard !plain || local else { return nil }
+        let locality = classifyHost(host)
+        let plain = explicit ? (scheme == "http" || scheme == "ws") : locality == .loopback
+        guard !plain || locality != .remote else { return nil }
         parts.scheme = chat ? (plain ? "http" : "https") : (plain ? "ws" : "wss")
         if chat {
             var path = parts.percentEncodedPath
@@ -907,48 +914,31 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
         Self.gatewayEndpoint(address, chat: false)
     }
 
-    /// Host of an address, with any scheme, port, path and IPv6 brackets removed.
-    private static func host(of address: String) -> String {
-        var s = address
-        for scheme in ["wss://", "ws://", "https://", "http://"] {
-            if s.hasPrefix(scheme) { s = String(s.dropFirst(scheme.count)); break }
-        }
-        if let slash = s.firstIndex(of: "/") { s = String(s[..<slash]) }
-        if s.hasPrefix("["), let close = s.firstIndex(of: "]") {
-            return String(s[s.index(after: s.startIndex)..<close])
-        }
-        if let colon = s.lastIndex(of: ":") { s = String(s[..<colon]) }
-        return s
-    }
+    private enum Locality { case loopback, lan, remote }
 
-    /// Private/link-local addresses, where the ATS local-networking exception
-    /// applies and no public CA can issue a certificate.
-    private static func isLocalNetworkHost(_ address: String) -> Bool {
-        let h = host(of: address).lowercased()
-        if h == "localhost" || h == "::1" || h.hasSuffix(".local") { return true }
-        // Require EXACTLY four components before parsing: going straight to
-        // compactMap silently discards non-numeric ones, so
-        // "192.168.1.100.evil.com" would parse as [192,168,1,100] and an
-        // attacker-controlled public host would be downgraded to cleartext.
+    /// Classify only a parsed host. Reject ambiguous octal, shortened or
+    /// suffix-bearing IPv4 spellings from the local cleartext exception.
+    private static func classifyHost(_ host: String) -> Locality {
+        let h = host.lowercased()
+        if h == "localhost" || h == "[::1]" || h == "::1" { return .loopback }
+        if h.hasSuffix(".local") { return .lan }
         let parts = h.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 4, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && $0.isNumber } }) else { return false }
-        let o = parts.compactMap { Int($0) }
-        guard o.count == 4, o.allSatisfy({ (0...255).contains($0) }) else { return false }
-        if o[0] == 127 || o[0] == 10 { return true }
-        if o[0] == 192 && o[1] == 168 { return true }
-        if o[0] == 172 && (16...31).contains(o[1]) { return true }
-        if o[0] == 169 && o[1] == 254 { return true }
-        return false
+        let octets = parts.compactMap { UInt8($0) }
+        guard parts.count == 4, octets.count == 4,
+              octets.map({ String($0) }).joined(separator: ".") == h else { return .remote }
+        if octets[0] == 127 { return .loopback }
+        if octets[0] == 10
+            || (octets[0] == 192 && octets[1] == 168)
+            || (octets[0] == 172 && (16...31).contains(octets[1]))
+            || (octets[0] == 169 && octets[1] == 254) { return .lan }
+        return .remote
     }
 
-    /// True when this address will be spoken to WITHOUT TLS — the bearer token,
-    /// transcripts and action results all cross the wire in the clear.
+    /// Warn on explicit cleartext even for remote addresses we refuse to dial.
     static func usesCleartextTransport(_ address: String) -> Bool {
-        let a = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !a.isEmpty else { return false }
-        if a.hasPrefix("ws://") || a.hasPrefix("http://") { return true }
-        if a.hasPrefix("wss://") || a.hasPrefix("https://") { return false }
-        return isLocalNetworkHost(a)
+        let raw = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return raw.hasPrefix("ws://") || raw.hasPrefix("http://")
+            || gatewayEndpoint(raw, chat: false)?.scheme == "ws"
     }
 
     private func chatCompletionsURL(address: String) -> URL? {
@@ -1069,6 +1059,11 @@ final class OpenClawService: NSObject, URLSessionWebSocketDelegate {
         // and their local-only summaries are never part of the chat context.
         let history = messages.indices.filter { index in
             let message = messages[index]
+            guard message.delivery == nil else { return false }
+            if message.role == .user {
+                // Older transcripts only had a trailing local cancellation.
+                if index + 1 < messages.count, messages[index + 1].isLocalFailure { return false }
+            }
             return message.gatewaySessionID == settings.gatewaySessionID
                 && (message.role == .user || message.role == .assistant)
         }

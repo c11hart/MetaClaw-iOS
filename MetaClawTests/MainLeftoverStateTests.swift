@@ -158,8 +158,10 @@ struct VoiceTurnPhotoTests {
     /// A manager on real services that reach nothing: no gateway address, so
     /// the turn fails before the network, and a transcript and settings no
     /// other test can see.
-    private func makeManager(allowPhotos: Bool = true) -> (ConversationManager, SpeechRecognitionService, GlassesConnectionManager) {
-        let settings = AppSettings(store: UserDefaults(suiteName: "MetaClawTests.voicePhoto.\(UUID().uuidString)")!)
+    private func makeManager(
+        allowPhotos: Bool = true, settings supplied: AppSettings? = nil
+    ) -> (ConversationManager, SpeechRecognitionService, GlassesConnectionManager) {
+        let settings = supplied ?? AppSettings(store: UserDefaults(suiteName: "MetaClawTests.voicePhoto.\(UUID().uuidString)")!)
         if allowPhotos { settings.voicePhotosEnabled = true }
         let speech = SpeechRecognitionService()
         let glasses = GlassesConnectionManager()
@@ -221,6 +223,29 @@ struct VoiceTurnPhotoTests {
         #expect(asked.count == 2)
         #expect(asked.allSatisfy { $0.imageData == nil })
         #expect(requests.value == 0)
+    }
+
+    @Test func restoringPhotoConsentDoesNotReviveACaptureInProgress() async throws {
+        let suite = "MetaClawTests.voicePhoto.grant.\(UUID().uuidString)"
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(store: store)
+        let (manager, speech, glasses) = makeManager(settings: settings)
+        glasses.latestPhotoData = Self.stale
+        let requests = Tally()
+        manager.capturePhotoForTesting = {
+            requests.value += 1
+            settings.voicePhotosEnabled = false
+            settings.voicePhotosEnabled = true
+            return Self.fresh
+        }
+
+        await runOneHandsFreeTurn(manager, speech, asking: "what is this")
+
+        let asked = try #require(manager.messages.last { $0.role == .user })
+        #expect(requests.value == 1)
+        #expect(asked.imageData == nil)
+        #expect(glasses.latestPhotoData == Self.stale)
     }
 
     /// Before: hands-free attached the mailbox's photo whenever it held one.

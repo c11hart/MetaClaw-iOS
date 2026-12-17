@@ -11,6 +11,20 @@ struct ChatMessage: Identifiable, Sendable, Codable {
     let gatewaySessionID: UUID?
     let hadPhoto: Bool?
 
+    /// Non-nil while this row is local only, including an interrupted
+    /// launch. An explicit send includes it only in that attempt's copy.
+    enum Delivery: String, Codable, Sendable {
+        case notSent, uncertain
+    }
+    var delivery: Delivery?
+
+    var isLocalFailure: Bool {
+        gatewaySessionID == nil && (
+            (role == .assistant && (content == ConversationManager.cancelledTurnNotice || content.hasPrefix("⚠️")))
+                || (role == .system && content.hasPrefix("Error:"))
+        )
+    }
+
     enum Role: String, Sendable, Codable {
         case user
         case assistant
@@ -40,6 +54,19 @@ struct ChatMessage: Identifiable, Sendable, Codable {
 
     // Don't persist large image data — just text content
     enum CodingKeys: String, CodingKey {
-        case id, role, content, timestamp, gatewaySessionID, hadPhoto
+        case id, role, content, timestamp, gatewaySessionID, hadPhoto, delivery
+    }
+}
+
+extension Array where Element == ChatMessage {
+    /// The first answer can include an action request. Neither half of a
+    /// cancelled lookup should seed a later question. Preserve the exclusion
+    /// even if the notice or lookup marker is later removed.
+    mutating func excludeCancelledFollowUp(marker: Int? = nil) {
+        let end = marker ?? count - 1
+        guard end >= 2, self[end].role == .actionResult,
+              self[end - 1].role == .assistant, self[end - 2].role == .user else { return }
+        self[end - 1].delivery = .uncertain
+        self[end - 2].delivery = .uncertain
     }
 }

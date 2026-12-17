@@ -4,6 +4,9 @@ You need an OpenClaw gateway you trust. In Settings → Connections enter its HT
 Connection problems
 If a pairing request appears, ask the gateway administrator to approve your device. If pairing works but messages fail, check that the gateway accepts Chat Completions requests and the selected model is available. Use the base address without the chat endpoint or credentials in the URL.
 
+Interrupted requests
+If a reply is lost, check whether the gateway acted before you send the same question again. If a token cannot be saved or removed, unlock the phone and retry the change before approving sharing. If chat is paused, unlock and choose Try Again. If Clear Chat reports a failure, retry it to remove both local files.
+
 Voice and audio
 Enable microphone and speech access in iOS Settings. Confirm the audio route, then try a short question. Switch off ElevenLabs to try the iOS voice. Hands-free mode needs a clear wake word and can increase battery use.
 

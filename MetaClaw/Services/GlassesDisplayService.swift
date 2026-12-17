@@ -43,7 +43,7 @@ final class GlassesDisplayService {
     @ObservationIgnored private var autoClearTask: Task<Void, Never>?
 
     /// Renders pages two onward, outside the caller's turn. See `showAnswer`.
-    @ObservationIgnored private var pageTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var pageTask: Task<Void, Never>?
 
     /// Bumped on every card that reaches the lens and on every clear.
     ///
@@ -98,8 +98,63 @@ final class GlassesDisplayService {
         return Date().timeIntervalSince(startRequestedAt) < Self.startWindow
     }
 
-    init(glasses: GlassesConnectionManager) {
+    @ObservationIgnored private weak var settings: AppSettings?
+    @ObservationIgnored private var queuedAnswer: Task<Void, Never>?
+    @ObservationIgnored var renderPageForTesting: ((String) -> Void)?
+    @ObservationIgnored var waitForPageForTesting: (() async -> Void)?
+
+    init(glasses: GlassesConnectionManager, settings: AppSettings? = nil) {
         self.glasses = glasses
+        self.settings = settings
+        glasses.lensService = self
+        settings?.lensRevoked = { [weak self] in self?.revokeOutput() }
+    }
+
+    /// Bind the reply before scheduling it. A pair change while the task is
+    /// queued must never transfer an old answer to the new glasses.
+    func enqueueAnswer(_ body: String, title: String?) {
+        guard let selection = glasses?.selectionGeneration, mayDisplay(on: selection) else { return }
+        let request = answerRequest
+        queuedAnswer?.cancel()
+        queuedAnswer = Task { [weak self] in
+            guard let self, self.answerRequest == request, self.mayDisplay(on: selection) else { return }
+            await self.showAnswer(body, title: title)
+        }
+    }
+
+    private func mayDisplay(on selection: Int) -> Bool {
+        !Task.isCancelled && settings?.showRepliesOnLens == true
+            && glasses?.ownsSelection(selection) == true
+    }
+
+    private func cancelAnswers() {
+        answerRequest &+= 1
+        queuedAnswer?.cancel()
+        queuedAnswer = nil
+        pageTask?.cancel()
+        pageTask = nil
+    }
+
+    private func revokeOutput() {
+        cancelAnswers()
+        autoClearTask?.cancel()
+        cardGeneration &+= 1
+        let generation = cardGeneration
+        currentCard = nil
+        guard let display else { return }
+        // Clear only the capability that was visible when permission ended.
+        // Even an immediate re-enable cannot resume its reading sequence.
+        Task { [weak self] in
+            guard let self, self.display === display, self.cardGeneration == generation else { return }
+            do { try await display.clearDisplay() }
+            catch {
+                if self.cardGeneration == generation {
+                    self.lastError = "Could not clear the glasses display."
+                }
+            }
+            guard self.display === display, self.cardGeneration == generation else { return }
+            self.dropCapability(display)
+        }
     }
 
     // MARK: - Capability lifecycle
@@ -107,7 +162,8 @@ final class GlassesDisplayService {
     /// Idempotent: attaches the display capability to the shared device session
     /// and starts it. Returns nil on hardware with no lens, which is the normal
     /// case and must stay silent rather than surfacing an error.
-    private func ensureDisplay() async -> Display? {
+    private func ensureDisplay(stillWanted: @MainActor () -> Bool) async -> Display? {
+        guard stillWanted() else { return nil }
         // Cached by VALIDITY, not existence. A Display bound to a session that
         // has since died throws on every send, and handing it back here would
         // make that permanent — the lens would stay blank for the rest of the
@@ -139,6 +195,10 @@ final class GlassesDisplayService {
             return nil
         }
         guard let session = await glasses.sharedSession() else { return nil }
+        guard stillWanted(), glasses.activeSessionID == ObjectIdentifier(session) else {
+            if settings?.showRepliesOnLens != true { glasses.releaseSessionIfIdle(expected: session) }
+            return nil
+        }
         // Re-entrancy: two concurrent sends could both pass the cache check
         // above before either attached. The loser's `addDisplay` then throws
         // `.capabilityAlreadyActive` and its failure path would detach — which
@@ -328,10 +388,7 @@ final class GlassesDisplayService {
     func teardown() {
         autoClearTask?.cancel()
         autoClearTask = nil
-        // Otherwise the sequence keeps waking up to paint pages onto a
-        // capability this call is about to stop.
-        pageTask?.cancel()
-        pageTask = nil
+        cancelAnswers()
         cancel(stateToken)
         stateToken = nil
         display?.stop()
@@ -398,7 +455,8 @@ final class GlassesDisplayService {
         // Cheapest possible exit for the overwhelmingly common case: no glasses,
         // or glasses with no lens. Nothing below this line runs, so an ordinary
         // reply on ordinary hardware costs next to nothing.
-        guard isAvailable else { return false }
+        guard isAvailable || renderPageForTesting != nil,
+              let selection = glasses?.selectionGeneration, mayDisplay(on: selection) else { return false }
         let paged = Self.paginate(body)
         guard !paged.pages.isEmpty else { return false }
 
@@ -412,9 +470,13 @@ final class GlassesDisplayService {
             // Asked at the last instant before the claim. Attaching the
             // capability can take seconds, and a newer answer arriving in that
             // window has every right to the lens.
-            stillWanted: { [weak self] in self?.answerRequest == request }
+            stillWanted: { [weak self] in
+                guard let self else { return false }
+                return self.answerRequest == request && self.mayDisplay(on: selection)
+            }
         )
-        guard delivered, paged.pages.count > 1 else { return delivered }
+        guard delivered, request == answerRequest, mayDisplay(on: selection) else { return false }
+        guard paged.pages.count > 1 else { return true }
 
         // The REST does not belong to the caller. A twelve-page reply would
         // otherwise pin whatever awaited this — in practice a whole
@@ -434,7 +496,8 @@ final class GlassesDisplayService {
             guard let self else { return }
             var previous = owned
             for index in 1..<paged.pages.count {
-                try? await Task.sleep(for: .seconds(Self.dwell(for: paged.pages[index - 1])))
+                if let wait = self.waitForPageForTesting { await wait() }
+                else { try? await Task.sleep(for: .seconds(Self.dwell(for: paged.pages[index - 1]))) }
                 // A newer card owns the lens, or we were cancelled: this
                 // sequence is about content nobody is looking at any more.
                 guard !Task.isCancelled, previous == self.cardGeneration else { return }
@@ -455,7 +518,7 @@ final class GlassesDisplayService {
                     paged.pages[index], index: index, of: paged,
                     title: title, clearAfter: clearAfter,
                     stillWanted: { [weak self] in
-                        guard let self else { return false }
+                        guard let self, self.mayDisplay(on: selection) else { return false }
                         return Self.sequenceStillOwnsTheLens(
                             request: request, currentRequest: self.answerRequest,
                             owned: owning, currentGeneration: self.cardGeneration)
@@ -514,7 +577,7 @@ final class GlassesDisplayService {
         of paged: PagedAnswer,
         title: String?,
         clearAfter: TimeInterval,
-        stillWanted: (@MainActor () -> Bool)? = nil
+        stillWanted: @MainActor () -> Bool
     ) async -> Bool {
         let isLast = index == paged.pages.count - 1
         let heading: String?
@@ -638,9 +701,16 @@ final class GlassesDisplayService {
         _ view: FlexBox,
         describedAs description: String,
         clearAfter: TimeInterval,
-        stillWanted: (@MainActor () -> Bool)? = nil
+        stillWanted: @MainActor () -> Bool
     ) async -> Bool {
-        guard let display = await ensureDisplay() else { return false }
+        if let render = renderPageForTesting {
+            guard stillWanted() else { return false }
+            cardGeneration &+= 1
+            currentCard = description
+            render(description)
+            return true
+        }
+        guard let display = await ensureDisplay(stillWanted: stillWanted) else { return false }
         // `start()` returns immediately but readiness is NOT synchronous: the
         // capability's handshake completes on its own schedule, and
         // `ensureDisplay` deliberately hands back one that is still pending.
@@ -652,9 +722,7 @@ final class GlassesDisplayService {
             // is still going will cancel around this — and reporting it would
             // leave a display fault on screen put there by nothing but a turn
             // ending normally.
-            if Task.isCancelled {
-                return false
-            }
+            if !stillWanted() || self.display !== display { return false }
             lastError = "The glasses display didn't come up (stuck at \(display.state)). If the camera stream is running, stop it and try again."
             // Deliberately do NOT stop and do NOT detach here.
             //
@@ -673,9 +741,7 @@ final class GlassesDisplayService {
         // parameter: the attach above is where the seconds go. Giving up now
         // costs nothing — nothing has been claimed and nothing sent — and the
         // caller hears the same `false` a failed send gives it.
-        if let stillWanted, !stillWanted() {
-            return false
-        }
+        guard stillWanted(), self.display === display, sessionStillAlive else { return false }
         // The card this send is responsible for. Concurrent sends legitimately
         // SHARE one capability — that is what the cache in `ensureDisplay` is
         // for — so capability identity alone cannot tell "my send failed" from
@@ -754,6 +820,7 @@ final class GlassesDisplayService {
     private func waitForDisplayReady(_ display: Display) async -> Bool {
         let deadline = (startRequestedAt ?? Date()).addingTimeInterval(Self.startWindow)
         while Date() < deadline {
+            guard self.display === display, sessionStillAlive else { return false }
             if display.state == .started { return true }
             // Under cancellation `Task.sleep` returns IMMEDIATELY and `try?`
             // hides it, so without this the loop would stop sleeping and spin

@@ -64,15 +64,46 @@ nonisolated struct WearablesCallback: Sendable {
 
 @Observable
 final class GlassesConnectionManager {
-    var connectionState: GlassesConnectionState = .disconnected
-    var currentDeviceId: DeviceIdentifier?
+    var connectionState: GlassesConnectionState = .disconnected {
+        didSet {
+            if oldValue.isConnected && !connectionState.isConnected { retireSelection() }
+        }
+    }
+    var currentDeviceId: DeviceIdentifier? {
+        didSet {
+            guard oldValue != currentDeviceId else { return }
+            linkGeneration &+= 1
+            currentDeviceName = ""
+            supportsDisplay = false
+            displaySupportKnown = false
+            retireSelection()
+        }
+    }
+    /// A disconnect and reconnect of the same pair also ends its old requests.
+    private(set) var selectionGeneration = 0
+    @ObservationIgnored private var linkGeneration = 0
+    @ObservationIgnored weak var lensService: GlassesDisplayService?
+    @ObservationIgnored private var photos = FreshPhotoOwnership()
+
+    func ownsSelection(_ generation: Int) -> Bool {
+        !isShutDown && currentDeviceId != nil && connectionState.isConnected
+            && selectionGeneration == generation
+    }
+
+    private func retireSelection() {
+        selectionGeneration &+= 1
+        cameraPermissionGranted = nil
+        startingStream = nil
+        detachCamera()
+        lensService?.teardown()
+        displayAttached = false
+        releaseSessionIfIdle()
+    }
+
     var currentDeviceName: String = ""
     var isStreaming: Bool = false
     var latestFrame: UIImage?
-    /// Raw JPEG bytes of the most recent capture, held only until the view has
-    /// decoded them. Full-size glasses stills run to several megabytes, so this
-    /// is cleared alongside `latestFrame` whenever the stream stands down —
-    /// otherwise one capture stayed resident for the life of the process.
+    /// Preview only. Manual and voice questions never read or write this value.
     var latestPhotoData: Data?
     var lastError: String?
 
@@ -381,6 +412,7 @@ final class GlassesConnectionManager {
                 Task { await token.cancel() }
                 linkStateToken = nil
             }
+            devicesTask?.cancel()
             connectionState = .disconnected
             currentDeviceId = nil
             currentDeviceName = ""
@@ -400,6 +432,7 @@ final class GlassesConnectionManager {
         registrationTask = Task {
             for await state in Wearables.shared.registrationStateStream() {
                 await MainActor.run {
+                    guard !Task.isCancelled else { return }
                     switch state {
                     case .registered:
                         // Re-bind if the branch below has let go of the device.
@@ -415,8 +448,10 @@ final class GlassesConnectionManager {
                         // subscriber; without it the tab sat on "Registered -
                         // Searching..." over a live link until the user
                         // backgrounded the app.
-                        if self.currentDeviceId == nil { self.observeDevices() }
-                        self.connectionState = .registered
+                        if self.currentDeviceId == nil {
+                            self.observeDevices()
+                            self.connectionState = .registered
+                        }
                     case .unavailable, .available:
                         // Let the device go with the registration, exactly as
                         // `unregister()` does. Revocation tears the BT link down
@@ -431,6 +466,7 @@ final class GlassesConnectionManager {
                             Task { await token.cancel() }
                             self.linkStateToken = nil
                         }
+                        self.devicesTask?.cancel()
                         self.currentDeviceId = nil
                         self.connectionState = .disconnected
                     case .registering:
@@ -449,6 +485,8 @@ final class GlassesConnectionManager {
         devicesTask = Task {
             for await deviceIds in Wearables.shared.devicesStream() {
                 await MainActor.run {
+                    guard !Task.isCancelled, Wearables.shared.registrationState == .registered else { return }
+                    self.linkGeneration &+= 1
                     // Cancel previous link state listener
                     if let token = self.linkStateToken {
                         Task { await token.cancel() }
@@ -518,9 +556,12 @@ final class GlassesConnectionManager {
         if let token = linkStateToken {
             Task { await token.cancel() }
         }
+        linkGeneration &+= 1
+        let generation = linkGeneration
         linkStateToken = device.addLinkStateListener { [weak self] newState in
             Task { @MainActor [weak self] in
                 guard let self,
+                      self.linkGeneration == generation,
                       Self.linkEventStillApplies(listener: id, current: self.currentDeviceId)
                 else { return }
                 self.updateConnectionFromLinkState(newState)
@@ -568,20 +609,7 @@ final class GlassesConnectionManager {
         case .connecting:
             connectionState = .deviceFound(deviceName: currentDeviceName)
         case .disconnected:
-            // Gated on the RESOURCE, not the UI flag. `isStreaming` only
-            // becomes true at `.streaming`, and `.paused` / `.waitingForDevice`
-            // are exactly what a stream goes to as the glasses walk out of
-            // range — the transition that arrives immediately before this one.
-            // So the commonest disconnect tore nothing down: the camera and its
-            // listeners stayed installed against dead hardware, and with
-            // `stream` left non-nil the idle check below could never pass again,
-            // which now also means the shared session could never be released.
-            // `stopStreaming` handles a session with no stream and carries its
-            // own identity guard, so it is safe either way round.
-            if stream != nil || isStreaming {
-                isStreaming = false
-                Task { await stopStreaming() }
-            }
+            // Leaving .connected retires the pair synchronously.
             connectionState = .registered
         }
     }
@@ -595,23 +623,37 @@ final class GlassesConnectionManager {
     /// so a revoked permission puts the request button back.
     func refreshCameraPermission() async {
         guard sdkReady else { return }
+        let generation = selectionGeneration
         let status = try? await Wearables.shared.checkPermissionStatus(.camera)
-        cameraPermissionGranted = status.map { $0 == .granted }
+        guard ownsSelection(generation), !Task.isCancelled else { return }
+        updateCameraPermission(status.map { $0 == .granted })
+    }
+
+    func updateCameraPermission(_ granted: Bool?) {
+        cameraPermissionGranted = granted
+        if granted != true {
+            startingStream = nil
+            detachCamera()
+            releaseSessionIfIdle()
+        }
     }
 
     func requestCameraPermission() async {
         guard sdkIsReady() else { return }
+        let generation = selectionGeneration
         await refreshCameraPermission()
-        if cameraPermissionGranted == true { return }
+        guard ownsSelection(generation), !Task.isCancelled, cameraPermissionGranted != true else { return }
 
         // Permission not yet granted — request it (opens Meta AI app)
         do {
             let result = try await Wearables.shared.requestPermission(.camera)
-            cameraPermissionGranted = (result == .granted)
+            guard ownsSelection(generation), !Task.isCancelled else { return }
+            updateCameraPermission(result == .granted)
             if result == .denied {
                 lastError = "Camera permission denied. Open the Meta AI app to grant camera access for MetaClaw."
             }
         } catch {
+            guard ownsSelection(generation), !Task.isCancelled else { return }
             lastError = "Could not request camera permission. Make sure the Meta AI app is installed."
         }
     }
@@ -666,7 +708,7 @@ final class GlassesConnectionManager {
     /// from anywhere that has suspended since it last looked: a caller that
     /// resumes after a REPLACEMENT session was installed would otherwise stop
     /// that one, with live capabilities on it.
-    private func releaseSessionIfIdle(expected: DeviceSession? = nil) {
+    func releaseSessionIfIdle(expected: DeviceSession? = nil) {
         guard stream == nil, !displayAttached else { return }
         guard let session = deviceSession else { return }
         if let expected, session !== expected { return }
@@ -696,6 +738,9 @@ final class GlassesConnectionManager {
         // `Wearables.shared`, which traps if the SDK was never configured.
         guard sdkIsReady() else { return nil }
 
+        let generation = selectionGeneration
+        guard ownsSelection(generation), !Task.isCancelled else { return nil }
+
         if let current = deviceSession {
             // A started session for the WRONG pair is not reusable however
             // healthy it is: the UI and `supportsDisplay` would describe one
@@ -718,23 +763,8 @@ final class GlassesConnectionManager {
                     // paused session resumes on its own when the glasses come
                     // back, so wait for it exactly like a starting one.
                     let started = await waitForStart(current)
-                    // Backgrounded while we waited. Deliberately no retire: this
-                    // session may be the display's, and cleanup() owns it.
-                    guard !isShutDown else { return nil }
-                    // And the device may have changed under us. Nothing can
-                    // reach into a call that is already suspended, so the check
-                    // at the top of this function speaks only for the session
-                    // that was installed when we began; this one speaks for the
-                    // session we just spent fifteen seconds waiting on.
-                    guard stillCurrentDevice(current) else {
-                        if deviceSession === current {
-                            retire(current)
-                            deviceSession = nil
-                            displayAttached = false
-                        }
-                        await releaseStreamOrphaned(by: current)
-                        return await restartForNewDevice(attempt: attempt)
-                    }
+                    guard ownsSelection(generation), deviceSession === current,
+                          current.deviceId == currentDeviceId else { return nil }
                     if started { return current }
                     // Silent for exactly one case, a CANCELLED wait, which is
                     // the caller going away rather than the glasses refusing —
@@ -801,6 +831,7 @@ final class GlassesConnectionManager {
         // refusing, the same rule `startFailureMessage` keeps. Either way
         // nothing is created.
         let settled = await settleRetiredSession()
+        guard ownsSelection(generation), !Task.isCancelled else { return nil }
         guard settled == .settled else {
             if let message = Self.settleFailureMessage(settled) { lastError = message }
             return nil
@@ -814,7 +845,8 @@ final class GlassesConnectionManager {
         // — a card and a Start Stream, say — can both arrive with nothing
         // installed and both wait out the same retirement. Whoever wakes second
         // must NOT create; start over and use theirs.
-        if deviceSession != nil, attempt < 2 {
+        if deviceSession != nil {
+            guard attempt < 2 else { return nil }
             return await ensureStartedSession(attempt: attempt + 1)
         }
         // A specific device, NOT a freshly built AutoDeviceSelector.
@@ -873,7 +905,9 @@ final class GlassesConnectionManager {
             if deviceSession === session { deviceSession = nil }
             return nil
         }
-        guard await waitForStart(session, states: states) else {
+        let started = await waitForStart(session, states: states)
+        guard ownsSelection(generation), deviceSession === session else { return nil }
+        guard started, session.deviceId == currentDeviceId else {
             // No line at all when the wait was merely CANCELLED — see
             // `startFailureMessage`. The session is still retired and cleared
             // below either way: one left started with nobody holding it is the
@@ -888,55 +922,8 @@ final class GlassesConnectionManager {
             if deviceSession === session { deviceSession = nil }
             return nil
         }
-        // That wait suspends for up to fifteen seconds, which is ample time for
-        // the app to have been backgrounded and cleanup() to have run. Handing
-        // this session back now would leave a live session with nobody to
-        // release it — the exact leak `isShutDown` exists to prevent, arriving
-        // through a longer await. We own this one, so retire it.
-        guard !isShutDown else {
-            retire(session)
-            if deviceSession === session { deviceSession = nil }
-            return nil
-        }
-        // And the device may have changed under us in the same window. Handing
-        // this back would attach the camera or the lens to hardware the app has
-        // stopped describing.
-        guard stillCurrentDevice(session) else {
-            if deviceSession === session {
-                retire(session)
-                deviceSession = nil
-                displayAttached = false
-            }
-            // A concurrent caller may have been handed this session while it
-            // was installed and attached the camera to it.
-            await releaseStreamOrphaned(by: session)
-            return await restartForNewDevice(attempt: attempt)
-        }
         observeSessionForLifetime(session)
         return session
-    }
-
-    /// Start over for the pair that is current NOW, after a device change
-    /// invalidated the session this call had been building.
-    ///
-    /// Bounded by the same `attempt` counter as the lost-the-install-race
-    /// re-entry, so a user flicking between two pairs cannot recurse forever.
-    /// The give-up says so out loud rather than returning a silent nil.
-    private func restartForNewDevice(attempt: Int) async -> DeviceSession? {
-        guard attempt < 2 else {
-            lastError = "The glasses changed while the session was starting. Try again."
-            return nil
-        }
-        return await ensureStartedSession(attempt: attempt + 1)
-    }
-
-    /// Whether a session still belongs to the pair the rest of the app is
-    /// describing. No opinion when the device is unknown, deliberately: a nil id
-    /// means the device vanished from the stream, which the observer above
-    /// handles on its own terms.
-    private func stillCurrentDevice(_ session: DeviceSession) -> Bool {
-        guard let deviceId = currentDeviceId else { return true }
-        return session.deviceId == deviceId
     }
 
     /// The session the camera was added to, so a path that discards that
@@ -1173,12 +1160,13 @@ final class GlassesConnectionManager {
         await stopStreaming(expecting: session)
         guard deviceSession === session else { return }
         deviceSession = nil
+        lensService?.teardown()
         displayAttached = false
     }
 
     // MARK: - Camera Streaming
 
-    /// True while a `startStreaming` is between its first await and the point
+    /// Identifies the caller while a `startStreaming` is between its first await and the point
     /// where it has installed a stream.
     ///
     /// The Start button does not disable until the SDK reports `.streaming`, so
@@ -1186,42 +1174,53 @@ final class GlassesConnectionManager {
     /// camera. The loser's `addCamera` throws `.capabilityAlreadyActive` — and
     /// its failure path releases the session, which the winner is still building
     /// on and which nothing is holding yet. One guard closes both halves.
-    private var isStartingStream = false
+    private var startingStream: UUID?
 
     func startStreaming() async {
         // Ahead of the connected check: `createSession`, the permission read
         // and the device selector below all go through `Wearables.shared`.
         guard sdkIsReady() else { return }
-        guard !isStartingStream else { return }
-        isStartingStream = true
-        defer { isStartingStream = false }
+        await startStreaming(checkPermission: {
+            try await Wearables.shared.checkPermissionStatus(.camera) == .granted
+        })
+    }
 
-        guard connectionState.isConnected else {
+    func startStreaming(checkPermission: () async throws -> Bool) async {
+        guard startingStream == nil else { return }
+        let generation = selectionGeneration
+        guard ownsSelection(generation) else {
             lastError = "Glasses must be connected to start streaming."
             return
         }
+        let start = UUID()
+        startingStream = start
+        defer { if startingStream == start { startingStream = nil } }
 
-        // Ensure camera permission before streaming
         do {
-            let status = try await Wearables.shared.checkPermissionStatus(.camera)
-            cameraPermissionGranted = (status == .granted)
-            if status != .granted {
+            let granted = try await checkPermission()
+            guard ownsSelection(generation), startingStream == start, !Task.isCancelled else { return }
+            updateCameraPermission(granted)
+            guard granted else {
                 lastError = "Camera permission required. Tap \"Request Camera Access\" first."
                 return
             }
         } catch {
+            guard ownsSelection(generation), startingStream == start, !Task.isCancelled else { return }
+            updateCameraPermission(nil)
             lastError = "Could not check camera permission: \(error.localizedDescription)"
             return
         }
 
-        // Drop only a previous STREAM. The session is shared with the lens
-        // display, so tearing it down here would blank the HUD every time the
-        // camera restarted — and would then have to rebuild it a line later.
-        if stream != nil { await stopStreaming() }
-
-        // The session is created and started once, for whoever needs it; this
-        // returns a `.started` one or nil with `lastError` already set.
+        if stream != nil {
+            detachCamera()
+            releaseSessionIfIdle()
+        }
         guard let session = await ensureStartedSession() else { return }
+        guard ownsSelection(generation), startingStream == start, !Task.isCancelled,
+              deviceSession === session, session.deviceId == currentDeviceId else {
+            if startingStream == nil || startingStream == start { releaseSessionIfIdle(expected: session) }
+            return
+        }
 
         let config = StreamConfiguration(
             videoCodec: .raw,
@@ -1252,6 +1251,8 @@ final class GlassesConnectionManager {
         cameraSession = session
         let stream = camera.stream
         self.stream = stream
+        let ownership = FreshPhotoOwnership()
+        photos = ownership
         // Who the listeners below are FOR. Their main-actor hops can land after
         // a teardown has already dropped this stream — `await token?.cancel()`
         // cannot retract a callback the SDK has dispatched — and by then these
@@ -1262,14 +1263,16 @@ final class GlassesConnectionManager {
 
         stateListenerToken = stream.statePublisher.listen { [weak self] state in
             Task { @MainActor [weak self] in
-                guard let self,
+                guard let self, self.photos === ownership,
                       Self.hopStillOwnsTheStream(current: self.stream, captured: streamIdentity)
                 else { return }
                 switch state {
                 case .streaming:
                     self.isStreaming = true
                 case .stopped, .stopping:
+                    if self.isStreaming { self.photos.retire() }
                     self.isStreaming = false
+                    self.latestPhotoData = nil
                 case .waitingForDevice:
                     break // Transient state — not an error
                 default:
@@ -1280,14 +1283,16 @@ final class GlassesConnectionManager {
 
         errorListenerToken = stream.errorPublisher.listen { [weak self] error in
             Task { @MainActor [weak self] in
-                guard let self,
+                guard let self, self.photos === ownership,
                       Self.hopStillOwnsTheStream(current: self.stream, captured: streamIdentity)
                 else { return }
                 switch error {
                 case .deviceNotConnected, .deviceNotFound:
+                    self.retireSelection()
                     self.lastError = "Couldn’t reach the glasses camera. Check that your glasses are nearby, allow Local Network access and join the glasses’ Wi-Fi when prompted."
                     self.isStreaming = false
                 case .permissionDenied:
+                    self.updateCameraPermission(false)
                     self.lastError = "Camera permission denied. Enable it in the Meta AI app."
                 case .hingesClosed:
                     self.lastError = "Glasses hinges are closed. Open them to use the camera."
@@ -1303,7 +1308,8 @@ final class GlassesConnectionManager {
                     self.lastError = "The glasses reached their power limit. Wait a moment and restart the stream."
                     self.isStreaming = false
                 case .photoCaptureFailed:
-                    self.lastError = "Photo capture failed. Check the preview and try again."
+                    self.photos.abandonPending()
+                    self.lastError = "Photo capture failed. Wait for the previous photo or restart the stream."
                 default:
                     self.lastError = "Camera error: \(error.description)"
                 }
@@ -1317,7 +1323,7 @@ final class GlassesConnectionManager {
                 // The same in-flight hop the photo listener below guards
                 // against: a frame landing after the teardown, putting the
                 // preview back up for a camera that is already gone.
-                guard let self,
+                guard let self, self.photos === ownership,
                       Self.hopStillOwnsTheStream(
                         current: self.stream, captured: streamIdentity)
                 else { return }
@@ -1328,19 +1334,10 @@ final class GlassesConnectionManager {
         photoListenerToken = stream.photoDataPublisher.listen { [weak self] photoData in
             let data = photoData.data
             Task { @MainActor [weak self] in
-                // `await token?.cancel()` cannot retract a callback the SDK has
-                // already dispatched, so this hop can land after
-                // `stopStreaming`'s synchronous tail has run. Publishing then
-                // re-populated `latestPhotoData` — the RAW multi-megabyte
-                // glasses JPEG the teardown had just cleared for exactly that
-                // reason — and it stayed resident until the next teardown.
-                // Identity, not `isStreaming`: a legitimately `.paused` stream
-                // still delivers photos and those must still be delivered.
-                guard let self,
-                      Self.hopStillOwnsTheStream(
-                        current: self.stream, captured: streamIdentity)
+                guard let self, self.photos === ownership,
+                      Self.hopStillOwnsTheStream(current: self.stream, captured: streamIdentity)
                 else { return }
-                self.latestPhotoData = data
+                if let preview = ownership.receive(data) { self.latestPhotoData = preview }
             }
         }
 
@@ -1438,9 +1435,7 @@ final class GlassesConnectionManager {
     /// passes it because its own identity check happens an actor hop earlier:
     /// without it, a stale watcher for a session that ended long ago could
     /// resume after a replacement was installed and tear THAT one down
-    /// mid-start, reporting a failure on healthy hardware. Checked here, before
-    /// the first suspension, and again inside `releaseSessionIfIdle` after the
-    /// last one.
+    /// mid-start, reporting a failure on healthy hardware.
     ///
     /// `orphaned` is the one exception to that check, for
     /// `releaseStreamOrphaned(by:)`: the session is already gone because a
@@ -1459,43 +1454,70 @@ final class GlassesConnectionManager {
         // started, addCamera failed) and still needs tearing down.
         // Stop the CAMERA, which cascades to its stream. Stopping the stream
         // alone would leave the camera resource attached to the session.
-        camera?.stop()
-        await stateListenerToken?.cancel()
+        if expected == nil { startingStream = nil }
+        detachCamera()
+        releaseSessionIfIdle(expected: expected)
+    }
+
+    /// Disconnect all local ownership before any listener cancellation can
+    /// suspend. An old cancellation must never clear a replacement camera.
+    private func detachCamera() {
+        let tokens = [stateListenerToken, errorListenerToken, frameListenerToken, photoListenerToken]
         stateListenerToken = nil
-        await errorListenerToken?.cancel()
         errorListenerToken = nil
-        await frameListenerToken?.cancel()
         frameListenerToken = nil
-        await photoListenerToken?.cancel()
         photoListenerToken = nil
+        photos.retire()
+        camera?.stop()
         stream = nil
         camera = nil
         cameraSession = nil
         isStreaming = false
         latestFrame = nil
-        // The raw JPEG goes with the frame. It is the one un-budgeted
-        // multi-megabyte buffer in the app, and nothing re-reads it after the
-        // view has decoded it — the Last Photo card keeps the image it already
-        // holds, so it does not blink out when the stream stops.
         latestPhotoData = nil
-        // `stream` is nil by now, so this releases the session unless the
-        // display is holding it. Stopping the session outright here is what used
-        // to make the two capabilities mutually exclusive.
-        releaseSessionIfIdle(expected: expected)
+        Task { for token in tokens { await token?.cancel() } }
     }
 
-    func capturePhoto() {
-        guard let stream, isStreaming else {
+    private func beginCapture(_ purpose: FreshPhotoOwnership.Purpose, timeout: Duration)
+        -> FreshPhotoOwnership.Request? {
+        guard let stream, isStreaming, !photos.retired, cameraPermissionGranted == true,
+              ownsSelection(selectionGeneration) else {
             lastError = "Start the camera stream before taking a photo."
-            return
+            return nil
         }
-        let success = stream.capturePhoto(format: .jpeg)
-        if !success {
-            lastError = "Photo capture failed. Make sure the stream is active and glasses are connected."
+        guard !photos.busy else {
+            lastError = "Photo capture failed. Wait for the previous photo or restart the stream."
+            return nil
         }
+        guard !Task.isCancelled else { return nil }
+        guard let request = photos.begin(purpose, timeout: timeout, shutter: {
+            stream.capturePhoto(format: .jpeg)
+        }) else {
+            detachCamera()
+            releaseSessionIfIdle()
+            lastError = "Photo capture failed. Start the stream again before retrying."
+            return nil
+        }
+        return request
     }
 
-    // MARK: - Cleanup
+    @discardableResult
+    func capturePhoto() -> Bool {
+        beginCapture(.preview, timeout: .seconds(4)) != nil
+    }
+
+    func requestFreshPhoto(timeout: Duration) async -> Data? {
+        let ownership = photos
+        let generation = selectionGeneration
+        guard let request = beginCapture(.question, timeout: timeout) else { return nil }
+        guard let data = await ownership.result(for: request),
+              photos === ownership, ownsSelection(generation), !Task.isCancelled else { return nil }
+        // Permission can change in the Meta AI app while the JPEG is arriving.
+        await refreshCameraPermission()
+        guard photos === ownership, !ownership.retired, ownsSelection(generation), isStreaming,
+              cameraPermissionGranted == true, !Task.isCancelled else { return nil }
+        return data
+    }
 
     func cleanup() {
         // Close the gate first: anything still in flight that would build a
@@ -1504,108 +1526,22 @@ final class GlassesConnectionManager {
         isShutDown = true
         registrationTask?.cancel()
         devicesTask?.cancel()
-
-        // Snapshot the tokens SYNCHRONOUSLY, before anything suspends.
-        //
-        // Reading each property inside the Task instead means reading it at
-        // await time — and iOS guarantees no runtime after the background
-        // handler returns, so that Task can resume after the next `configure()`
-        // has installed FRESH listeners, and then cancel those instead. A fast
-        // background → foreground flip produces the same interleave with no
-        // suspension at all, because every cancel hop relinquishes the main
-        // actor.
-        let tokens: [(any AnyListenerToken)?] = [
-            linkStateToken, stateListenerToken,
-            frameListenerToken, photoListenerToken, errorListenerToken,
-        ]
+        linkGeneration &+= 1
+        if let token = linkStateToken { Task { await token.cancel() } }
         linkStateToken = nil
-        let epoch = lifecycleEpoch
-        // Snapshotted with the tokens and for the same reason: these name the
-        // camera and session whose listeners are about to be cancelled.
-        let staleCamera = camera
+        selectionGeneration &+= 1
+        startingStream = nil
+        detachCamera()
+        // Background teardown keeps the display's session only long enough
+        // to clear it. Its displayDetached() then performs the same idle check.
         let staleSession = deviceSession
-        // The session watcher is deliberately NOT cancelled here — see the
-        // epoch-matched branch below. Killed synchronously it would die before
-        // the guard that decides whether this teardown is even about the current
-        // run, and nothing re-arms it: `configure()` restarts only the
-        // registration and device observers. A session that survived a fast
-        // app-switch (which the stand-down branch exists to keep) would then run
-        // unwatched for the rest of the foreground run.
-        Task { @MainActor [weak self] in
-            for token in tokens { await token?.cancel() }
-            guard let self else { return }
-            // Cancelling those tokens is safe either way — they were snapshotted
-            // before any suspension, so they name this run's listeners. Clearing
-            // the manager's PROPERTIES is not: if the app came back while we
-            // awaited, `configure()` has bumped the epoch and a fresh session may
-            // already be installed, with a lens card on it. This teardown is not
-            // about that one.
-            guard self.lifecycleEpoch == epoch else {
-                // Standing down must not mean walking away from a running
-                // camera. Its listeners were cancelled a few lines up, so it is
-                // now streaming into nothing — no state updates, no frames, no
-                // way for the UI to hear from it again. Stop the object itself;
-                // `Camera.stop()` cascades to its stream.
-                if let staleCamera {
-                    staleCamera.stop()
-                    if self.camera === staleCamera {
-                        self.camera = nil
-                        self.cameraSession = nil
-                        self.stream = nil
-                        self.isStreaming = false
-                        self.latestFrame = nil
-                        self.latestPhotoData = nil
-                    }
-                }
-                return
-            }
-            // Only now that this teardown is known to be about the current
-            // run. Reaching this branch says the teardown describes the current
-            // run — NOT that the session it names is going.
-            await self.stopStreaming(expecting: staleSession)
-            // Which is why the lifetime watcher goes only once the teardown has
-            // SEEN its session go. `stopStreaming` ends at
-            // `releaseSessionIfIdle`, which declines to retire a session the
-            // lens display still holds — and it holds it right here, because
-            // the display's background clear is a device round trip that only
-            // detaches at the end of its own budget. If the app comes back
-            // inside that budget, the display's teardown stands down and the
-            // session survives into the new foreground run. Nothing re-arms
-            // this watcher: `observeSessionForLifetime` runs only for a freshly
-            // CREATED session and every reuse path returns before it. So the
-            // unconditional cancel left a live session unwatched — when the
-            // glasses later ended it, `releaseFinishedSession` never fired,
-            // `deviceSession` stayed installed pointing at a corpse, and the
-            // display service kept handing back a dead session id until a card
-            // failed. `releaseSessionIfIdle` cancels the watcher itself on the
-            // path where the release succeeds, so this only covers the rest.
-            if Self.watcherDiesWithTheSession(
-                installed: self.deviceSession, torndown: staleSession) {
-                self.sessionWatchTask?.cancel()
-                self.sessionWatchTask = nil
-            }
+        releaseSessionIfIdle()
+        if Self.watcherDiesWithTheSession(installed: deviceSession, torndown: staleSession) {
+            sessionWatchTask?.cancel()
+            sessionWatchTask = nil
         }
     }
 
-    /// Whether the background teardown may cancel the session lifetime watcher:
-    /// only when the session it was watching is no longer the installed one.
-    ///
-    /// A watcher outliving its session for a moment costs nothing — its streams
-    /// have finished. A session outliving its watcher costs the rest of the
-    /// foreground run, because nothing re-arms one.
-    ///
-    /// The `installed == nil` arm is not redundant with `!==`. Swift calls two
-    /// nil `AnyObject?`s IDENTICAL, and both ARE nil whenever an earlier give-up
-    /// arm has already retired the session: the `.starting`/`.paused` re-entry
-    /// failure and the fresh-creation failure both do `retire(...)` and nil
-    /// `deviceSession` WITHOUT cancelling the watcher `observeSessionForLifetime`
-    /// armed at creation. Without this arm the predicate answers "keep it" for a
-    /// session that no longer exists, and the watcher goes on iterating the
-    /// retired session's error and state streams through the whole background
-    /// window — writing `lastError` where nobody can see it and holding two SDK
-    /// subscriptions open. Nothing installed means nothing to protect, so the
-    /// pre-fix unconditional cancel stands everywhere except the one case this
-    /// predicate exists for.
     nonisolated static func watcherDiesWithTheSession(
         installed: AnyObject?,
         torndown: AnyObject?

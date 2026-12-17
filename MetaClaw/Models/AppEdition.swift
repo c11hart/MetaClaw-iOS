@@ -15,15 +15,14 @@ nonisolated enum AppEdition {
 @Observable
 final class GlassesConnectionManager {
     let isStreaming = false
-    var latestPhotoData: Data? { get { nil } set {} }
-    func capturePhoto() {}
+    func requestFreshPhoto(timeout: Duration) async -> Data? { nil }
     func resolveDisplaySupport() {}
 }
 
 @Observable
 final class GlassesDisplayService {
-    init(glasses: GlassesConnectionManager) {}
+    init(glasses: GlassesConnectionManager, settings: AppSettings? = nil) {}
     let isAvailable = false
-    func showAnswer(_ answer: String, title: String?) async {}
+    func enqueueAnswer(_ answer: String, title: String?) {}
 }
 #endif

@@ -200,6 +200,8 @@ struct CancelledTurnTests {
         // records that failure — which is fine: what is under test is what the
         // request would have ended on, and that is the row before the ⚠️.
         await manager.retryLastMessage()
+        #expect(manager.messages.last?.content == ConversationManager.cancelledTurnNotice)
+        await manager.retryLastMessage(confirmedID: manager.messages[1].id)
 
         let roles = manager.messages.map(\.role)
         #expect(roles == [.system, .user, .assistant])

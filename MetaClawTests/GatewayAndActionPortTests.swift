@@ -23,6 +23,8 @@ nonisolated final class FakeGateway: @unchecked Sendable {
     enum Behaviour: Sendable {
         /// Accept the TCP connection and never answer the upgrade.
         case hang
+        /// Read an entire chat POST, then close without a response.
+        case dropPOST, holdPOST
         /// Complete the WebSocket upgrade once `release()` is called, then send nothing.
         case openWhenReleased
         /// Send the challenge and answer the connect frame. `ok: false` refuses
@@ -31,7 +33,7 @@ nonisolated final class FakeGateway: @unchecked Sendable {
     }
 
     enum Event: Hashable, Sendable {
-        case connectionAccepted
+        case connectionAccepted, postReceived
         case upgradeRequested
         case connectFrameReceived
     }
@@ -39,6 +41,8 @@ nonisolated final class FakeGateway: @unchecked Sendable {
     private let queue = DispatchQueue(label: "FakeGateway")
     private let listener: NWListener
     private var script: [Behaviour]
+    private var receivedBodies: [Data] = []
+    var postedBodies: [Data] { queue.sync { receivedBodies } }
     private var connections: [NWConnection] = []
     private var seen: [Event: Int] = [:]
     private var waiters: [(token: UUID, event: Event, count: Int, continuation: CheckedContinuation<Bool, Never>)] = []
@@ -163,6 +167,11 @@ nonisolated final class FakeGateway: @unchecked Sendable {
         connection.start(queue: queue)
         record(.connectionAccepted)
         if case .hang = behaviour { return }
+        switch behaviour {
+        case .dropPOST: readPOST(connection, buffer: Data(), hold: false); return
+        case .holdPOST: readPOST(connection, buffer: Data(), hold: true); return
+        default: break
+        }
         readUpgradeRequest(connection, buffer: Data()) { [weak self] key in
             guard let self else { return }
             self.record(.upgradeRequested)
@@ -187,6 +196,33 @@ nonisolated final class FakeGateway: @unchecked Sendable {
                 : #"{"type":"res","id":"\#(id)","ok":false,"error":{"code":"pairing_required","message":"pairing required"}}"#
             let respond = { self.sendText(connection, reply) }
             if gated { self.whenReleased(respond) } else { respond() }
+        }
+    }
+
+    private func readPOST(_ connection: NWConnection, buffer: Data, hold: Bool) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, error in
+            guard let self, error == nil, let data else { return }
+            let request = buffer + data
+            guard let end = request.range(of: Data("\r\n\r\n".utf8)) else {
+                self.readPOST(connection, buffer: request, hold: hold)
+                return
+            }
+            let header = String(decoding: request[..<end.lowerBound], as: UTF8.self)
+            guard header.hasPrefix("POST "),
+                  let field = header.components(separatedBy: "\r\n").first(where: { $0.lowercased().hasPrefix("content-length:") }),
+                  let count = Int(field.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)),
+                  count > 0 else {
+                connection.cancel()
+                return
+            }
+            let body = request[end.upperBound...]
+            guard body.count >= count else {
+                self.readPOST(connection, buffer: request, hold: hold)
+                return
+            }
+            self.receivedBodies.append(Data(body.prefix(count)))
+            self.record(.postReceived)
+            if !hold { connection.cancel() }
         }
     }
 
@@ -557,7 +593,7 @@ struct PhoneNumberHandlerPortTests {
         let actions = DeviceActionsService()
         let smuggled = "5551234&body=Please%20wire%20the%20deposit"
         for name in ["send_text", "phone_call"] {
-            let result = await actions.executeAction(DeviceAction(name: name, params: ["number": smuggled]))
+            let result = await actions.executeAction(DeviceAction(name: name, params: ["number": smuggled]), authorized: { true })
             #expect(result.hasPrefix("Invalid phone number"), "\(name): \(result)")
             #expect(DeviceActionsService.resultIsFailure(result), "\(name)")
         }

@@ -289,12 +289,16 @@ struct OnboardingFinishTests {
         return (AppSettings(store: store), store, name)
     }
 
-    @Test func startDialsAConfiguredGatewayThatNothingHasConnected() {
+    @Test func startDialsAConfiguredGatewayThatNothingHasConnected() throws {
+        // A different test may have saved another account at this address.
+        let sandbox = SurfaceKeychainSandbox()
+        defer { sandbox.restore() }
         // The user has approved sharing, but there is no live socket yet.
         let (settings, store, name) = scratch()
         defer { store.removePersistentDomain(forName: name) }
         settings.gatewayAddress = "192.168.1.50:18789"
-        settings.approveSharing(for: settings.sharingScope!)
+        let scope = try #require(settings.sharingScope)
+        try #require(settings.approveSharing(for: scope))
         var dials = 0
         OnboardingView.finish(settings, gatewayConnected: false) { dials += 1 }
         #expect(settings.hasCompletedOnboarding)
@@ -314,13 +318,17 @@ struct OnboardingFinishTests {
         }
     }
 
-    @Test func startLeavesALiveLinkAlone() {
+    @Test func startLeavesALiveLinkAlone() throws {
+        // A different test may have saved another account at this address.
+        let sandbox = SurfaceKeychainSandbox()
+        defer { sandbox.restore() }
         // Test Connection already connected: a second dial would open with
         // disconnect() and tear the fresh socket down.
         let (settings, store, name) = scratch()
         defer { store.removePersistentDomain(forName: name) }
         settings.gatewayAddress = "https://gateway.example.com"
-        settings.approveSharing(for: settings.sharingScope!)
+        let scope = try #require(settings.sharingScope)
+        try #require(settings.approveSharing(for: scope))
         var dials = 0
         OnboardingView.finish(settings, gatewayConnected: true) { dials += 1 }
         #expect(settings.hasCompletedOnboarding)

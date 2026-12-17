@@ -18,6 +18,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
 
     // MARK: - Public State
 
+    let review = DeviceActionReview()
     var lastActionResult: String?
     var lastActionError: String?
 
@@ -58,7 +59,13 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
 
     // MARK: - Permission Requests
 
+    @ObservationIgnored var calendarAccessForTesting: (() async -> Bool)?
+
     func requestCalendarAccess() async {
+        if let calendarAccessForTesting {
+            calendarAccessGranted = await calendarAccessForTesting()
+            return
+        }
         do {
             let granted = try await eventStore.requestFullAccessToEvents()
             await MainActor.run { calendarAccessGranted = granted }
@@ -243,7 +250,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         // contraction as readily as the two words.
         "could not", "couldn't", "cannot", "can't",
         // Two failures that lead with their subject rather than the verb.
-        "search failed", "navigation failed",
+        "search failed", "navigation failed", "navigation cancelled",
         // Denied permissions, which are refusals however politely worded.
         "calendar access", "contacts access", "location access",
         "notification access",
@@ -265,56 +272,72 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         return failurePrefixes.contains { text.hasPrefix($0) }
     }
 
+    nonisolated static let stopped = "Could not continue. Device action approval ended."
+
+    /// Run synchronous store operations off the main actor in a child task.
+    /// A detached task would lose cancellation while waiting for authorization.
+    nonisolated private static func storeOperation(
+        _ operation: @escaping @Sendable () async -> String
+    ) async -> String {
+        await withTaskGroup(of: String.self) { group in
+            group.addTask { await operation() }
+            return await group.next() ?? stopped
+        }
+    }
+
     /// Execute a single action and return a result string for context.
     @MainActor
-    func executeAction(_ action: DeviceAction) async -> String {
+    func executeAction(
+        _ action: DeviceAction, authorized: @escaping DeviceActionAuthorization
+    ) async -> String {
+        guard authorized() else { return Self.stopped }
         lastActionError = nil
 
         switch action.name {
 
         // MARK: Calendar Actions
         case "calendar_today", "calendar_upcoming":
-            return await fetchUpcomingEvents(params: action.params)
+            return await fetchUpcomingEvents(params: action.params, authorized: authorized)
 
         case "calendar_create":
-            return await createCalendarEvent(params: action.params)
+            return await createCalendarEvent(params: action.params, authorized: authorized)
 
         case "reminder_create":
-            return await createReminder(params: action.params)
+            return await createReminder(params: action.params, authorized: authorized)
 
         // MARK: Contact Actions
         case "contact_lookup":
-            return await lookupContact(params: action.params)
+            return await lookupContact(params: action.params, authorized: authorized)
 
         // MARK: Location Actions
         case "location_current":
-            return await getCurrentLocation()
+            return await getCurrentLocation(authorized: authorized)
 
         case "location_search":
-            return await searchNearby(params: action.params)
+            return await searchNearby(params: action.params, authorized: authorized)
 
         case "location_navigate":
-            return await openNavigation(params: action.params)
+            return await openNavigation(params: action.params, authorized: authorized)
 
         // MARK: Notification Actions
         case "timer_set":
-            return await setTimer(params: action.params)
+            return await setTimer(params: action.params, authorized: authorized)
 
         case "reminder_notify":
-            return await scheduleNotification(params: action.params)
+            return await scheduleNotification(params: action.params, authorized: authorized)
 
         // MARK: URL Scheme Actions
         case "phone_call":
-            return await openURLScheme(scheme: "tel", params: action.params)
+            return await openURLScheme(scheme: "tel", params: action.params, authorized: authorized)
 
         case "send_text":
-            return await openURLScheme(scheme: "sms", params: action.params)
+            return await openURLScheme(scheme: "sms", params: action.params, authorized: authorized)
 
         case "send_email":
-            return await openURLScheme(scheme: "mailto", params: action.params)
+            return await openURLScheme(scheme: "mailto", params: action.params, authorized: authorized)
 
         case "open_url":
-            return await openURL(params: action.params)
+            return await openURL(params: action.params, authorized: authorized)
 
         default:
             return "Unknown action: \(action.name)"
@@ -323,9 +346,14 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
 
     // MARK: - Calendar Implementation
 
-    private func fetchUpcomingEvents(params: [String: Any]) async -> String {
+    static func scheduleDays(_ params: [String: Any]) -> Int {
+        min(max(params["days"] as? Int ?? 1, 1), 14)
+    }
+
+    private func fetchUpcomingEvents(params: [String: Any], authorized: @escaping DeviceActionAuthorization) async -> String {
         if !calendarAccessGranted {
             await requestCalendarAccess()
+            guard authorized() else { return Self.stopped }
             if !calendarAccessGranted { return "Calendar access not granted." }
         }
 
@@ -340,7 +368,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         // predicate range and then reported "No events in the next -30 days."
         // Fourteen days is as far ahead as "upcoming" means here, and the
         // ten-event cap below still applies either way.
-        let daysAhead = min(max(params["days"] as? Int ?? 1, 1), 14)
+        let daysAhead = Self.scheduleDays(params)
         let start = Date()
         guard let end = Self.scheduleWindowEnd(daysAhead: daysAhead, from: start) else {
             return "Could not calculate date range."
@@ -356,13 +384,15 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         // app-wide rather than per-instance, so the permission behaviour is
         // unchanged. The formatting goes with it and only the finished String
         // comes back, so no EKEvent — none of which are Sendable — escapes.
-        return await Task.detached {
+        return await Self.storeOperation {
+            guard await authorized() else { return DeviceActionsService.stopped }
             let store = EKEventStore()
             let predicate = store.predicateForEvents(withStart: start, end: end, calendars: nil)
             // Lifted out of EventKit before anything is formatted: EKEvent is
             // not Sendable and must not escape this task, and the two
             // decisions below are otherwise only reachable with a real store
             // and real events in it.
+            guard await authorized() else { return DeviceActionsService.stopped }
             let entries = store.events(matching: predicate)
                 .sorted { $0.startDate < $1.startDate }
                 .map {
@@ -387,7 +417,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
 
             let header = daysAhead == 1 ? "Today's schedule:" : "Next \(daysAhead) days:"
             return "\(header)\n\(lines.joined(separator: "\n"))"
-        }.value
+        }
     }
 
     /// Where the window a schedule answer covers ENDS.
@@ -472,7 +502,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
 
     /// The four facts a schedule line needs, lifted out of EventKit.
     ///
-    /// `EKEvent` is not Sendable and must not leave the detached task that read
+    /// `EKEvent` is not Sendable and must not leave the child task that read
     /// it, and the formatting decisions above are otherwise only reachable with
     /// a real calendar store and real events in it.
     nonisolated struct ScheduleEntry: Sendable, Equatable {
@@ -482,9 +512,10 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         let location: String?
     }
 
-    private func createCalendarEvent(params: [String: Any]) async -> String {
+    private func createCalendarEvent(params: [String: Any], authorized: @escaping DeviceActionAuthorization) async -> String {
         if !calendarAccessGranted {
             await requestCalendarAccess()
+            guard authorized() else { return Self.stopped }
             if !calendarAccessGranted { return "Calendar access not granted." }
         }
 
@@ -544,7 +575,8 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         // `fetchUpcomingEvents` did. Only Sendable values cross, and the store is
         // built on the far side — EventKit authorization is app-wide, which is
         // what that fix relies on too.
-        return await Task.detached {
+        return await Self.storeOperation {
+            guard await authorized() else { return DeviceActionsService.stopped }
             let store = EKEventStore()
             let event = EKEvent(eventStore: store)
             event.title = title
@@ -555,6 +587,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
             if let notes { event.notes = notes }
 
             do {
+                guard await authorized() else { return DeviceActionsService.stopped }
                 try store.save(event, span: .thisEvent)
                 let formatter = DateFormatter()
                 formatter.dateStyle = .medium
@@ -563,12 +596,13 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
             } catch {
                 return "Failed to create event: \(error.localizedDescription)"
             }
-        }.value
+        }
     }
 
-    private func createReminder(params: [String: Any]) async -> String {
+    private func createReminder(params: [String: Any], authorized: @escaping DeviceActionAuthorization) async -> String {
         if EKEventStore.authorizationStatus(for: .reminder) != .fullAccess {
             let granted = (try? await eventStore.requestFullAccessToReminders()) ?? false
+            guard authorized() else { return Self.stopped }
             // The answer IS the gate. It used to be thrown away, on the theory
             // that a refused grant makes the save fail and that failure gets
             // reported — but with no access there is no default list, so the
@@ -616,7 +650,8 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         // anything more so: a reminder save syncs, so it has one more thing to
         // contend with. Parsing and its refusals stay on this side; only Sendable
         // values cross.
-        return await Task.detached {
+        return await Self.storeOperation { [dueDate] in
+            guard await authorized() else { return DeviceActionsService.stopped }
             let store = EKEventStore()
             let reminder = EKReminder(eventStore: store)
             reminder.title = title
@@ -632,12 +667,13 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
             if let notes { reminder.notes = notes }
 
             do {
+                guard await authorized() else { return DeviceActionsService.stopped }
                 try store.save(reminder, commit: true)
                 return "Created reminder: \"\(title)\"."
             } catch {
                 return "Failed to create reminder: \(error.localizedDescription)"
             }
-        }.value
+        }
     }
 
     /// Why `reminder_create` cannot run once the Reminders request has
@@ -661,9 +697,10 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
 
     // MARK: - Contacts Implementation
 
-    private func lookupContact(params: [String: Any]) async -> String {
+    private func lookupContact(params: [String: Any], authorized: @escaping DeviceActionAuthorization) async -> String {
         if !contactsAccessGranted {
             await requestContactsAccess()
+            guard authorized() else { return Self.stopped }
             if !contactsAccessGranted { return "Contacts access not granted." }
         }
 
@@ -683,13 +720,12 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         // only the finished String crosses back and no CNContact escapes the
         // background task. The key descriptors and the predicate are built on
         // that side for the same reason: neither is Sendable.
-        return await Task.detached {
+        return await Self.storeOperation {
             let keysToFetch: [CNKeyDescriptor] = [
                 CNContactGivenNameKey as CNKeyDescriptor,
                 CNContactFamilyNameKey as CNKeyDescriptor,
                 CNContactPhoneNumbersKey as CNKeyDescriptor,
                 CNContactEmailAddressesKey as CNKeyDescriptor,
-                CNContactPostalAddressesKey as CNKeyDescriptor,
                 CNContactBirthdayKey as CNKeyDescriptor,
                 CNContactFormatter.descriptorForRequiredKeys(for: .fullName)
             ]
@@ -697,6 +733,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
             let predicate = CNContact.predicateForContacts(matchingName: name)
 
             do {
+                guard await authorized() else { return DeviceActionsService.stopped }
                 let contacts = try CNContactStore()
                     .unifiedContacts(matching: predicate, keysToFetch: keysToFetch)
 
@@ -731,7 +768,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
             } catch {
                 return "Failed to search contacts: \(error.localizedDescription)"
             }
-        }.value
+        }
     }
 
     /// What a lookup that matched nobody says.
@@ -826,7 +863,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
     nonisolated static let locationOffText =
         "Location access is off for MetaClaw — turn it on in Settings > Privacy & Security > Location Services."
 
-    private func getCurrentLocation() async -> String {
+    private func getCurrentLocation(authorized: @escaping DeviceActionAuthorization) async -> String {
         if !locationAccessGranted {
             // The status, read now, rather than the delegate-updated flag
             // alone: the flag can lag a change, and the answer depends on
@@ -843,7 +880,8 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         }
 
         do {
-            let location = try await requestSingleLocation()
+            let location = try await requestSingleLocation(authorized: authorized)
+            guard authorized() else { return Self.stopped }
             // Judged on the fix actually returned — a fresh one or the 30s
             // cache alike — and on the authorization as it is now.
             let precision = Self.fixPrecision(
@@ -867,6 +905,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
                         }
                     }
                 }) ?? []
+                guard authorized() else { return Self.stopped }
                 if let item = mapItems.first {
                     let representations = item.addressRepresentations
                     place = GeocodedPlace(
@@ -1027,7 +1066,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         return min(standard, background)
     }
 
-    private func requestSingleLocation() async throws -> CLLocation {
+    private func requestSingleLocation(authorized: DeviceActionAuthorization) async throws -> CLLocation {
         try Task.checkCancellation()
         if let cached = currentLocation, abs(cached.timestamp.timeIntervalSinceNow) < 30 { return cached }
 
@@ -1047,7 +1086,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         let requestID = UUID()
         let location: CLLocation = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                guard !Task.isCancelled else { continuation.resume(throwing: CancellationError()); return }
+                guard !Task.isCancelled, authorized() else { continuation.resume(throwing: CancellationError()); return }
                 self.locationRequestID = requestID
                 self.locationContinuation = continuation
                 self.locationTimeout = Task { @MainActor [weak self] in
@@ -1132,7 +1171,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    private func searchNearby(params: [String: Any]) async -> String {
+    private func searchNearby(params: [String: Any], authorized: @escaping DeviceActionAuthorization) async -> String {
         guard let query = params["query"] as? String else {
             return "Missing search query."
         }
@@ -1148,7 +1187,8 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         // fetch and its deadline; the authorization check keeps an
         // unauthorized `requestLocation()` from riding that deadline out.
         var located = false
-        if locationAccessGranted, let location = try? await requestSingleLocation() {
+        if locationAccessGranted, let location = try? await requestSingleLocation(authorized: authorized) {
+            guard authorized() else { return Self.stopped }
             request.region = MKCoordinateRegion(
                 center: location.coordinate,
                 latitudinalMeters: 5000,
@@ -1159,7 +1199,9 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
 
         do {
             let search = MKLocalSearch(request: request)
+            guard authorized() else { return Self.stopped }
             let response = try await search.start()
+            guard authorized() else { return Self.stopped }
 
             let results = response.mapItems.prefix(5).map { item -> String in
                 var parts = [item.name ?? "Unknown"]
@@ -1198,7 +1240,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
     @ObservationIgnored var navigationSearchForTesting: ((MKLocalSearch.Request) async throws -> [MKMapItem])?
     @ObservationIgnored var navigationHandoffForTesting: ((MKMapItem, [String: Any]) -> Bool)?
 
-    private func openNavigation(params: [String: Any]) async -> String {
+    private func openNavigation(params: [String: Any], authorized: @escaping DeviceActionAuthorization) async -> String {
         guard !Task.isCancelled else { return "Navigation cancelled." }
         guard let destination = params["destination"] as? String else {
             return "Missing destination."
@@ -1213,7 +1255,8 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         // stale cache biased the region around this morning's fix, took
         // `mapItems.first`, and launched Maps navigating back to the branch in
         // the city just left — after a confirmation that named only the store.
-        if locationAccessGranted, let location = try? await requestSingleLocation() {
+        if locationAccessGranted, let location = try? await requestSingleLocation(authorized: authorized) {
+            guard authorized() else { return Self.stopped }
             request.region = MKCoordinateRegion(
                 center: location.coordinate,
                 latitudinalMeters: 50000,
@@ -1223,6 +1266,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
 
         do {
             try Task.checkCancellation()
+            guard authorized() else { return Self.stopped }
             let items: [MKMapItem]
             if let navigationSearchForTesting {
                 items = try await navigationSearchForTesting(request)
@@ -1230,12 +1274,14 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
                 let search = MKLocalSearch(request: request)
                 items = try await withTaskCancellationHandler {
                     try Task.checkCancellation()
+                    guard authorized() else { throw CancellationError() }
                     return try await search.start().mapItems
                 } onCancel: {
                     Task { @MainActor in search.cancel() }
                 }
             }
             try Task.checkCancellation()
+            guard authorized() else { return Self.stopped }
             guard let item = items.first else {
                 return "Could not find \"\(destination)\" on the map."
             }
@@ -1252,6 +1298,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
             // Check immediately before this irreversible external handoff.
             try Task.checkCancellation()
             let options = [MKLaunchOptionsDirectionsModeKey: launchMode]
+            guard authorized() else { return Self.stopped }
             let opened = navigationHandoffForTesting?(item, options)
                 ?? item.openInMaps(launchOptions: options)
 
@@ -1268,9 +1315,10 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
 
     // MARK: - Notifications/Timers Implementation
 
-    private func setTimer(params: [String: Any]) async -> String {
+    private func setTimer(params: [String: Any], authorized: @escaping DeviceActionAuthorization) async -> String {
         if !notificationsAccessGranted {
             await requestNotificationAccess()
+            guard authorized() else { return Self.stopped }
             if !notificationsAccessGranted { return "Notification access not granted." }
         }
 
@@ -1302,6 +1350,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         )
 
         do {
+            guard authorized() else { return Self.stopped }
             try await UNUserNotificationCenter.current().add(request)
             return "Timer set for \(minutes) minute\(minutes == 1 ? "" : "s")."
         } catch {
@@ -1309,9 +1358,10 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    private func scheduleNotification(params: [String: Any]) async -> String {
+    private func scheduleNotification(params: [String: Any], authorized: @escaping DeviceActionAuthorization) async -> String {
         if !notificationsAccessGranted {
             await requestNotificationAccess()
+            guard authorized() else { return Self.stopped }
             if !notificationsAccessGranted { return "Notification access not granted." }
         }
 
@@ -1381,6 +1431,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         )
 
         do {
+            guard authorized() else { return Self.stopped }
             try await UNUserNotificationCenter.current().add(request)
             return "Notification scheduled: \"\(content.title)\"."
         } catch {
@@ -1464,8 +1515,17 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         return components.url
     }
 
+    @ObservationIgnored var urlHandoffForTesting: ((URL) async -> Bool)?
+
     @MainActor
-    private func openURLScheme(scheme: String, params: [String: Any]) async -> String {
+    private func openExternal(_ url: URL, authorized: DeviceActionAuthorization) async -> Bool {
+        guard authorized() else { return false }
+        if let urlHandoffForTesting { return await urlHandoffForTesting(url) }
+        return await UIApplication.shared.open(url)
+    }
+
+    @MainActor
+    private func openURLScheme(scheme: String, params: [String: Any], authorized: @escaping DeviceActionAuthorization) async -> String {
         let target: String
         switch scheme {
         case "tel":
@@ -1490,7 +1550,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
             return "Invalid URL: \(target)"
         }
 
-        let opened = await UIApplication.shared.open(url)
+        let opened = await openExternal(url, authorized: authorized)
 
         switch scheme {
         case "tel":
@@ -1501,12 +1561,12 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
         case "sms":
             return Self.handoffResult(
                 opened: opened,
-                success: "Opening Messages to text \(params["number"] as? String ?? "").",
+                success: "Opened a draft in Messages. Review and send it there.",
                 subject: "Messages")
         case "mailto":
             return Self.handoffResult(
                 opened: opened,
-                success: "Opening Mail to \(params["address"] as? String ?? "").",
+                success: "Opened a draft in Mail. Review and send it there.",
                 subject: "Mail")
         default:
             return Self.handoffResult(
@@ -1515,7 +1575,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
     }
 
     @MainActor
-    private func openURL(params: [String: Any]) async -> String {
+    private func openURL(params: [String: Any], authorized: @escaping DeviceActionAuthorization) async -> String {
         guard let urlString = params["url"] as? String,
               let url = URL(string: urlString) else {
             return "Missing or invalid URL."
@@ -1527,7 +1587,7 @@ final class DeviceActionsService: NSObject, CLLocationManagerDelegate {
             return "Only http and https URLs are supported."
         }
 
-        let opened = await UIApplication.shared.open(url)
+        let opened = await openExternal(url, authorized: authorized)
         let target = url.host ?? urlString
         return Self.handoffResult(
             opened: opened, success: "Opening \(target).", subject: target)

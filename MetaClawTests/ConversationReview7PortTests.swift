@@ -382,12 +382,18 @@ struct ConversationPortSendRetryTests {
             URLError(.networkConnectionLost), attemptDuration: ConversationManager.longAttemptCutoff))
     }
 
-    /// The constraint: fast transient failures are what the retries are for.
-    @Test func fastTransientFailuresAreStillRetried() {
+    /// A quick failure can still happen after the gateway acted.
+    @Test func onlyKnownPreDeliveryFailuresAreRetried() {
         #expect(ConversationManager.sendFailureIsRetryable(URLError(.cannotConnectToHost), attemptDuration: 0.05))
-        #expect(ConversationManager.sendFailureIsRetryable(
+        for code in [URLError.Code.cannotFindHost, .dnsLookupFailed, .notConnectedToInternet] {
+            #expect(ConversationManager.sendFailureIsRetryable(URLError(code), attemptDuration: 0.1))
+        }
+        for code in [URLError.Code.timedOut, .networkConnectionLost, .cancelled] {
+            #expect(!ConversationManager.sendFailureIsRetryable(URLError(code), attemptDuration: 0.1))
+        }
+        #expect(!ConversationManager.sendFailureIsRetryable(
             OpenClawError.serverError(statusCode: 502, message: "bad gateway"), attemptDuration: 1))
-        #expect(ConversationManager.sendFailureIsRetryable(OpenClawError.invalidResponse, attemptDuration: 1))
+        #expect(!ConversationManager.sendFailureIsRetryable(OpenClawError.invalidResponse, attemptDuration: 1))
     }
 }
 

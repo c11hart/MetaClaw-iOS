@@ -1,5 +1,6 @@
 import SwiftUI
 import Security
+import CryptoKit
 
 @Observable
 final class AppSettings {
@@ -94,6 +95,34 @@ final class AppSettings {
     private(set) var sharingReceipt: SharingReceipt?
     static let reviewSharingNotice = "Review AI sharing in Settings → Connections before connecting."
 
+    enum GatewayStorageIssue {
+        case unreadable, unsaved, deletion, reenter, approval
+
+        var message: String {
+            switch self {
+            case .unreadable: "The gateway token could not be read. Unlock this iPhone and retry."
+            case .unsaved: "The new token could not be saved. Unlock this iPhone and retry."
+            case .deletion: "The saved token could not be removed. Unlock this iPhone and retry removal."
+            case .reenter: "The last token change was not saved. Enter the token again or remove the saved token."
+            case .approval: "Sharing approval could not be saved. Unlock this iPhone and review sharing again."
+            }
+        }
+    }
+
+    private(set) var gatewayStorageIssue: GatewayStorageIssue?
+
+    // This binding stays in Keychain. A receipt in defaults by itself cannot
+    // grant access after a failed edit, a restore or a change of credential.
+    private var approvalKey: String { "approval." + Self.tokenKey(for: gatewayAddress) }
+    private var approvalBinding: String {
+        SHA256.hash(data: Data((gatewaySessionID.uuidString + gatewayToken).utf8))
+            .map { String(format: "%02x", $0) }.joined()
+    }
+
+    var canReviewGatewaySharing: Bool {
+        gatewayStorageIssue == nil || gatewayStorageIssue == .approval
+    }
+
     var sharingScope: SharingScope? {
         let address = gatewayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         guard OpenClawService.gatewayEndpoint(address, chat: false) != nil else { return nil }
@@ -101,7 +130,7 @@ final class AppSettings {
     }
 
     var hasGatewayConsent: Bool {
-        guard let receipt = sharingReceipt else { return false }
+        guard gatewayStorageIssue == nil, let receipt = sharingReceipt else { return false }
         return receipt.version == Self.sharingVersion && receipt.scope == sharingScope
     }
 
@@ -111,13 +140,27 @@ final class AppSettings {
 
     @discardableResult
     func approveSharing(for reviewed: SharingScope) -> Bool {
-        guard reviewed == sharingScope else { return false }
+        guard reviewed == sharingScope, canReviewGatewaySharing else {
+            return false
+        }
+        let key = Self.tokenKey(for: gatewayAddress)
+        let stored = Self.loadFromKeychain(key: key) ?? ""
+        guard !Self.unreadableKeys.contains(key), stored.utf8.elementsEqual(gatewayToken.utf8) else {
+            startNewGatewaySession()
+            gatewayStorageIssue = Self.unreadableKeys.contains(key) ? .unreadable : .reenter
+            return false
+        }
         // A new grant cannot replay any unapproved questions or restore an
         // earlier session's automatic photo or device-action switches.
         startNewGatewaySession()
         guard let scope = sharingScope else { return false }
         let receipt = SharingReceipt(scope: scope, version: Self.sharingVersion, approvedAt: Date())
         guard let data = try? JSONEncoder().encode(receipt) else { return false }
+        guard Self.saveToKeychain(key: approvalKey, value: approvalBinding) else {
+            gatewayStorageIssue = .approval
+            return false
+        }
+        gatewayStorageIssue = nil
         store.set(data, forKey: "gatewaySharingReceipt")
         sharingReceipt = receipt
         return true
@@ -142,6 +185,15 @@ final class AppSettings {
         return "gatewayToken." + OpenClawService.deviceTokenKey(for: address)
     }
 
+    private static func pendingChangeKey(_ tokenKey: String) -> String {
+        "gatewayTokenChangePending." + tokenKey
+    }
+
+    private static func pendingChange(in store: UserDefaults, key: String) -> GatewayStorageIssue? {
+        guard let pending = store.string(forKey: pendingChangeKey(key)) else { return nil }
+        return pending == "erase" ? .deletion : .reenter
+    }
+
     var gatewayAddress: String {
         didSet {
             // Approval for one gateway must never follow a saved-connection
@@ -152,10 +204,14 @@ final class AppSettings {
                 // A saved chip keeps its own token. A manually edited address
                 // must never inherit the previous field, even after a refused
                 // Keychain deletion and a restart.
-                if !currentGatewayToken.isEmpty {
-                    Self.deleteFromKeychain(key: Self.tokenKey(for: oldValue))
-                    currentGatewayToken = ""
+                if !currentGatewayToken.isEmpty && gatewayStorageIssue != .unsaved {
+                    let oldKey = Self.tokenKey(for: oldValue)
+                    if !Self.deleteFromKeychain(key: oldKey) {
+                        store.set("erase", forKey: Self.pendingChangeKey(oldKey))
+                    }
                 }
+                currentGatewayToken = ""
+                gatewayStorageIssue = Self.pendingChange(in: store, key: Self.tokenKey(for: gatewayAddress))
                 store.removeObject(forKey: "gatewayToken")
             }
             store.set(gatewayAddress, forKey: "gatewayAddress")
@@ -178,14 +234,42 @@ final class AppSettings {
     var gatewayToken: String {
         get { currentGatewayToken }
         set {
-            if newValue != currentGatewayToken { startNewGatewaySession() }
+            let key = Self.tokenKey(for: gatewayAddress)
+            let changed = !newValue.utf8.elementsEqual(currentGatewayToken.utf8) || gatewayStorageIssue != nil
+            if changed { startNewGatewaySession() }
             currentGatewayToken = newValue
-            if Self.saveToKeychain(key: Self.tokenKey(for: gatewayAddress), value: newValue) {
+            if Self.saveToKeychain(key: key, value: newValue) {
                 store.removeObject(forKey: "gatewayToken")
+                store.removeObject(forKey: Self.pendingChangeKey(key))
+                gatewayStorageIssue = nil
             } else {
-                // On restart the last stored token could name another account.
+                // Never store the draft. After a restart the user must enter
+                // it again or explicitly retry an already confirmed erase.
+                gatewayStorageIssue = newValue.isEmpty ? .deletion : .unsaved
+                store.set(newValue.isEmpty ? "erase" : "replace", forKey: Self.pendingChangeKey(key))
+                if !changed { startNewGatewaySession() }
                 store.removeObject(forKey: "gatewaySessionID")
             }
+        }
+    }
+
+    func retryGatewayStorage() {
+        switch gatewayStorageIssue {
+        case .unreadable:
+            let key = Self.tokenKey(for: gatewayAddress)
+            let token = Self.loadFromKeychain(key: key)
+            guard !Self.unreadableKeys.contains(key) else { return }
+            currentGatewayToken = token ?? ""
+            gatewayStorageIssue = nil
+            startNewGatewaySession()
+        case .unsaved:
+            let draft = currentGatewayToken
+            gatewayToken = draft
+        case .deletion:
+            _ = Self.loadFromKeychain(key: Self.tokenKey(for: gatewayAddress))
+            gatewayToken = ""
+        case .reenter, .approval, nil:
+            break
         }
     }
 
@@ -349,8 +433,12 @@ final class AppSettings {
     /// attached, and no error can be produced. The switch exists for the case
     /// where there IS a lens and the wearer would rather not have text sitting
     /// in their field of view. It never affects speech either way.
+    @ObservationIgnored var lensRevoked: (() -> Void)?
     var showRepliesOnLens: Bool {
-        didSet { store.set(showRepliesOnLens, forKey: "showRepliesOnLens") }
+        didSet {
+            store.set(showRepliesOnLens, forKey: "showRepliesOnLens")
+            if !showRepliesOnLens { lensRevoked?() }
+        }
     }
 
     /// Saved gateway connections for quick switching
@@ -423,21 +511,31 @@ final class AppSettings {
         }
         self.gatewayAddress = address
         let tokenKey = Self.tokenKey(for: address)
-        if let oldToken = defaults.string(forKey: "gatewayToken"), !oldToken.isEmpty {
+        let issue: GatewayStorageIssue?
+        if let pending = Self.pendingChange(in: defaults, key: tokenKey) {
+            self.currentGatewayToken = ""
+            issue = pending
+        } else if let oldToken = defaults.string(forKey: "gatewayToken"), !oldToken.isEmpty {
             if Self.saveToKeychain(key: tokenKey, value: oldToken) {
                 defaults.removeObject(forKey: "gatewayToken")
+                issue = nil
+            } else {
+                issue = .unsaved
             }
             self.currentGatewayToken = oldToken
         } else {
             self.currentGatewayToken = Self.loadFromKeychain(key: tokenKey) ?? ""
+            issue = Self.unreadableKeys.contains(tokenKey) ? .unreadable : nil
         }
+        self.gatewayStorageIssue = issue
         if let previous = defaults.string(forKey: "gatewaySessionID").flatMap(UUID.init(uuidString:)),
-           !Self.unreadableKeys.contains(tokenKey) {
+           issue == nil {
             self.gatewaySessionID = previous
         } else {
             let sessionID = UUID()
             self.gatewaySessionID = sessionID
             defaults.set(sessionID.uuidString, forKey: "gatewaySessionID")
+            defaults.removeObject(forKey: "gatewaySharingReceipt")
             defaults.removeObject(forKey: "voicePhotosEnabled")
             defaults.removeObject(forKey: "deviceActionsEnabled")
         }
@@ -492,16 +590,36 @@ final class AppSettings {
             self.savedConnections = []
         }
 
-        if let saved = defaults.data(forKey: "gatewaySharingReceipt"),
-           let receipt = try? JSONDecoder().decode(SharingReceipt.self, from: saved),
-           receipt.version == Self.sharingVersion, receipt.scope == sharingScope {
-            self.sharingReceipt = receipt
+        if let saved = defaults.data(forKey: "gatewaySharingReceipt") {
+            if let receipt = try? JSONDecoder().decode(SharingReceipt.self, from: saved),
+               receipt.version == Self.sharingVersion, receipt.scope == sharingScope,
+               Self.loadFromKeychain(key: approvalKey) == approvalBinding {
+                self.sharingReceipt = receipt
+            } else {
+                startNewGatewaySession()
+                if Self.unreadableKeys.contains(approvalKey) { gatewayStorageIssue = .approval }
+            }
         }
     }
 
     // MARK: - Saved Connections
 
+    // Failure of a saved shortcut must not be mistaken for success or cause
+    // a connection to whichever gateway was selected before a tap.
+    private(set) var savedConnectionNotice: String?
+
+    @discardableResult
+    private func storeShortcutToken(_ connection: SavedConnection) -> Bool {
+        guard Self.saveToKeychain(key: "conn-token-\(connection.id.uuidString)", value: gatewayToken) else {
+            savedConnectionNotice = "The connection’s saved token could not be updated. Unlock this iPhone and try again before switching."
+            return false
+        }
+        savedConnectionNotice = nil
+        return true
+    }
+
     func saveCurrentConnection(label: String? = nil) {
+        guard gatewayStorageIssue == nil else { return }
         let address = gatewayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !address.isEmpty else { return }
 
@@ -515,7 +633,7 @@ final class AppSettings {
         // empty field leaves it alone rather than erasing it.
         if let existing = savedConnections.first(where: { $0.address == address }) {
             if !gatewayToken.isEmpty {
-                Self.saveToKeychain(key: "conn-token-\(existing.id.uuidString)", value: gatewayToken)
+                storeShortcutToken(existing)
             }
             return
         }
@@ -523,7 +641,7 @@ final class AppSettings {
         let name = label ?? Self.uniqueConnectionLabel(
             for: address, existing: savedConnections.map(\.label))
         let connection = SavedConnection(label: name, address: address)
-        Self.saveToKeychain(key: "conn-token-\(connection.id.uuidString)", value: gatewayToken)
+        guard storeShortcutToken(connection) else { return }
         savedConnections.append(connection)
     }
 
@@ -567,8 +685,10 @@ final class AppSettings {
     ///   configured now" means for a caller that did not ask. (Unbound because
     ///   nothing here records which gateway accepted a token, so the one in the
     ///   field always belongs to the address beside it.)
+    @discardableResult
     func loadConnection(_ connection: SavedConnection,
-                        unboundTokenChoice: SavedTokenChoice = .keepTyped) {
+                        unboundTokenChoice: SavedTokenChoice = .keepTyped) -> Bool {
+        savedConnectionNotice = nil
         let key = "conn-token-\(connection.id.uuidString)"
         let stored = Self.loadFromKeychain(key: key)
 
@@ -582,7 +702,8 @@ final class AppSettings {
         if Self.unreadableKeys.contains(key) {
             // Locked device: B's token probably exists, we just can't see it.
             // Don't switch at all rather than connect to B as A.
-            return
+            savedConnectionNotice = "The saved connection could not be opened. Unlock this iPhone and try again."
+            return false
         }
 
         let leaving = gatewayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -608,12 +729,12 @@ final class AppSettings {
                 guard restoresSavedCopy else {
                     // Normalises a padded field to the address it matched.
                     gatewayAddress = connection.address
-                    return
+                    return canReviewGatewaySharing
                 }
-            } else if let current = savedConnections.first(where: { $0.address == leaving }) {
+            } else if gatewayStorageIssue == nil, let current = savedConnections.first(where: { $0.address == leaving }) {
                 // Don't lose the outgoing token on the way out, if the gateway
                 // we're leaving is itself saved.
-                Self.saveToKeychain(key: "conn-token-\(current.id.uuidString)", value: gatewayToken)
+                guard storeShortcutToken(current) else { return false }
             }
         }
 
@@ -622,13 +743,15 @@ final class AppSettings {
         // token. Empty is the honest answer; carrying the previous gateway's
         // bearer to a different host is not.
         gatewayToken = stored ?? ""
+        return canReviewGatewaySharing
     }
 
-    func removeConnection(_ connection: SavedConnection) {
-        // Explicit delete: writing "" is deliberately a no-op now (see
-        // saveToKeychain), so erasing has to say so.
-        Self.deleteFromKeychain(key: "conn-token-\(connection.id.uuidString)")
+    @discardableResult
+    func removeConnection(_ connection: SavedConnection) -> Bool {
+        guard Self.deleteFromKeychain(key: "conn-token-\(connection.id.uuidString)") else { return false }
+        savedConnectionNotice = nil
         savedConnections.removeAll { $0.id == connection.id }
+        return true
     }
 
     /// The label a new chip gets, kept distinct from the chips already saved.
@@ -717,7 +840,7 @@ final class AppSettings {
     }
 
     private static let deviceActionInstructions = """
-    You can perform device actions by including action tags in your response. The app will parse and execute them automatically. Always include a brief natural-language confirmation alongside the action tag.
+    You may request device actions with action tags. Describe what you are requesting. Never claim an action succeeded before you have its result. The user must approve each private lookup and each handoff to another app on the phone. Opening a draft does not send a message.
 
     Available actions (use exact format — JSON must be on one line):
 
@@ -760,13 +883,16 @@ final class AppSettings {
     @discardableResult
     private static func saveToKeychain(key: String, value: String) -> Bool {
         if keychainOverride != nil, keychainRefusals.contains(key) { return false }
+        if unreadableKeys.contains(key) {
+            // A locked launch can supply an empty placeholder. Never erase
+            // the stored value on the strength of that placeholder.
+            guard !value.isEmpty else { return false }
+            _ = loadFromKeychain(key: key)
+            guard !unreadableKeys.contains(key) else { return false }
+        }
+        guard !value.isEmpty else { return deleteFromKeychain(key: key) }
         if keychainOverride != nil {
-            // Mirrors the real path's contract below: an empty write erases
-            // rather than storing "". The `unreadableKeys` dance is skipped
-            // deliberately — it exists for locked-device keychain failures,
-            // which an in-memory dictionary cannot have.
-            if value.isEmpty { keychainOverride?[key] = nil }
-            else { keychainOverride?[key] = value }
+            keychainOverride?[key] = value
             return true
         }
         let data = Data(value.utf8)
@@ -775,25 +901,6 @@ final class AppSettings {
             kSecAttrAccount as String: key,
             kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "org.example.MetaClaw")
         ]
-        // Deleting BEFORE the empty check makes a failed read destroy the
-        // secret: these values are written by `didSet`, so any code path that
-        // assigns "" — most importantly a keychain read that failed because the
-        // device was locked — wiped the real stored value. Reordered so an
-        // empty write is an explicit, deliberate erase and nothing else.
-        // The unreadable mark lasts for the whole process, so re-probe before
-        // honoring it: if the keychain answers now, the phone has been unlocked
-        // since and this is a deliberate write (a token the user just typed)
-        // which must not stay suppressed until the next launch.
-        if unreadableKeys.contains(key) {
-            // An empty value from a failed read is not a deliberate erase.
-            guard !value.isEmpty else { return false }
-            _ = loadFromKeychain(key: key)   // clears the mark when it answers
-            guard !unreadableKeys.contains(key) else { return false }
-        }
-        guard !value.isEmpty else {
-            deleteFromKeychain(key: key)
-            return true
-        }
         let attributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
@@ -810,26 +917,33 @@ final class AppSettings {
 
     /// Explicit erase, so clearing a field in Settings genuinely removes the
     /// secret from the keychain rather than leaving it to be read back at launch.
-    static func deleteFromKeychain(key: String) {
+    @discardableResult
+    static func deleteFromKeychain(key: String) -> Bool {
         if keychainOverride != nil {
+            guard !keychainRefusals.contains(key), !keychainReadRefusals.contains(key) else { return false }
             keychainOverride?[key] = nil
-            return
+            return true
         }
-        SecItemDelete([
+        let status = SecItemDelete([
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key,
             kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "org.example.MetaClaw"),
         ] as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 
-    /// Keys whose load failed because the device was locked rather than because
-    /// nothing is stored. In-memory state for these is a lie, so writes to them
-    /// are suppressed for the lifetime of the process — "" here means "couldn't
-    /// read", not "the user cleared it".
+    nonisolated(unsafe) static var keychainReadRefusals: Set<String> = []
+
+    /// Distinguish missing items from a failed read until a retry succeeds.
     nonisolated(unsafe) fileprivate static var unreadableKeys: Set<String> = []
 
     private static func loadFromKeychain(key: String) -> String? {
         if let override = keychainOverride {
+            if keychainReadRefusals.contains(key) {
+                unreadableKeys.insert(key)
+                return nil
+            }
+            unreadableKeys.remove(key)
             // Matches the real path: a stored-but-empty value reads as absent.
             guard let value = override[key], !value.isEmpty else { return nil }
             return value
@@ -843,13 +957,17 @@ final class AppSettings {
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecInteractionNotAllowed {
+        if status == errSecItemNotFound {
+            unreadableKeys.remove(key)
+            return nil
+        }
+        guard status == errSecSuccess, let data = result as? Data,
+              let value = String(data: data, encoding: .utf8) else {
             unreadableKeys.insert(key)
             return nil
         }
         unreadableKeys.remove(key)
-        guard status == errSecSuccess, let data = result as? Data else { return nil }
-        guard let value = String(data: data, encoding: .utf8), !value.isEmpty else { return nil }
+        guard !value.isEmpty else { return nil }
         // One-time migration: only writes set `kSecAttrAccessible`, and nothing
         // rewrites an unchanged secret, so without this the accessibility fix
         // above would apply to no existing install. Safe here — we hold the

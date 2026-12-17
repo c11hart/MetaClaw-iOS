@@ -13,6 +13,8 @@ struct ConversationView: View {
     @State private var textInput: String = ""
     @FocusState private var composerFocused: Bool
     @State private var showingClearConfirmation = false
+    @State private var pendingResend: UUID?
+    @State private var showingResendConfirmation = false
     /// The delayed hands-free start. Held so it can be called off: untracked,
     /// it outlived a trip to the background inside its two seconds and opened
     /// the microphone with the app no longer in front — in the user's pocket,
@@ -31,6 +33,17 @@ struct ConversationView: View {
 
                 VStack(spacing: 0) {
                     statusBar
+                    if let notice = conversationManager.historyNotice {
+                        HStack {
+                            Text(notice)
+                            if conversationManager.historyUnavailable {
+                                Button("Try Again") { conversationManager.retryHistoryRead() }
+                            }
+                        }
+                        .font(.footnote)
+                        .padding(12)
+                        .accessibilityIdentifier("conversation.history-warning")
+                    }
                     if settings.sharingNeedsReview {
                         Label(AppSettings.reviewSharingNotice, systemImage: "hand.raised")
                             .font(.footnote)
@@ -58,7 +71,7 @@ struct ConversationView: View {
                         ) {
                             conversationManager.dismissError()
                         } onRetry: {
-                            Task { await conversationManager.retryLastMessage() }
+                            requestRetry()
                         }
                         .transition(.move(edge: .top).combined(with: .opacity))
                         .padding(.top, 4)
@@ -91,6 +104,7 @@ struct ConversationView: View {
                     }
                 }
                 .onAppear {
+                    conversationManager.retryHistoryRead()
                     conversationManager.isOnChatScreen = true
                     // Delay hands-free start to let audio session fully initialize
                     if settings.handsFreeModeEnabled && !conversationManager.isHandsFreeMode {
@@ -122,10 +136,16 @@ struct ConversationView: View {
                 // background teardown had closed it. Coming back is handled by
                 // the app's own `.active` branch, which resumes hands-free.
                 .onChange(of: scenePhase) { _, phase in
-                    guard phase != .active else { return }
+                    if phase == .active {
+                        conversationManager.retryHistoryRead()
+                        return
+                    }
                     handsFreeStartTask?.cancel()
                     handsFreeStartTask = nil
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                conversationManager.retryHistoryRead()
             }
             .animation(.spring(duration: 0.35), value: conversationManager.currentError != nil)
             .navigationTitle(settings.botName)
@@ -142,14 +162,14 @@ struct ConversationView: View {
                             // Mid-turn the capture has nothing to join; the
                             // manager refuses it, and an enabled item beside a
                             // disabled Send just looks broken.
-                            .disabled(conversationManager.isProcessing)
+                            .disabled(conversationManager.isProcessing || conversationManager.historyUnavailable)
                         }
                         Button(role: .destructive) {
                             showingClearConfirmation = true
                         } label: {
                             Label("Clear Chat", systemImage: "trash")
                         }
-                        .disabled(conversationManager.isProcessing)
+                        .disabled(conversationManager.isProcessing || conversationManager.historyUnavailable)
                     } label: {
                         Image(systemName: "ellipsis.circle")
                             .fontWeight(.medium)
@@ -165,6 +185,14 @@ struct ConversationView: View {
                             .accessibilityIdentifier("conversation-dismiss-keyboard")
                     }
                 }
+            }
+            .alert("Send this question again?", isPresented: $showingResendConfirmation, presenting: pendingResend) { id in
+                Button("Send Again") {
+                    Task { await conversationManager.retryLastMessage(confirmedID: id) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text(ConversationManager.uncertainNotice)
             }
             .confirmationDialog(
                 "Clear this conversation?",
@@ -183,7 +211,7 @@ struct ConversationView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("The whole transcript is deleted from this phone. This can't be undone.")
+                Text("This deletes the transcript and any recovery copy on this phone. This can't be undone.")
             }
         }
     }
@@ -279,7 +307,7 @@ struct ConversationView: View {
                                    message.id == lastUserMessageID,
                                    canReask {
                                     Button {
-                                        Task { await conversationManager.retryLastMessage() }
+                                        requestRetry()
                                     } label: {
                                         Label("Retry", systemImage: "arrow.clockwise")
                                     }
@@ -521,7 +549,7 @@ struct ConversationView: View {
                 }
                 .accessibilityLabel("Capture photo and ask")
                 // Same gate as the Send button beside it.
-                .disabled(conversationManager.isProcessing)
+                .disabled(conversationManager.isProcessing || conversationManager.historyUnavailable)
             }
 
             // Text field
@@ -563,7 +591,7 @@ struct ConversationView: View {
 
     private var canSend: Bool {
         !textInput.trimmingCharacters(in: .whitespaces).isEmpty
-        && !settings.sharingNeedsReview && !conversationManager.isProcessing
+        && !settings.sharingNeedsReview && !conversationManager.isProcessing && !conversationManager.historyUnavailable
     }
 
     // MARK: - Decisions (pure, so they can be tested without a device)
@@ -595,12 +623,7 @@ struct ConversationView: View {
     static func retryWouldReaskLastTurn(_ messages: [ChatMessage]) -> Bool {
         var index = messages.count - 1
         guard index >= 0 else { return false }
-        let last = messages[index]
-        if (last.role == .assistant && last.content.hasPrefix("⚠️"))
-            || (last.role == .assistant && last.content == ConversationManager.cancelledTurnNotice)
-            || (last.role == .system && last.content.hasPrefix("Error:")) {
-            index -= 1
-        }
+        if messages[index].isLocalFailure { index -= 1 }
         guard index >= 0 else { return false }
         // Device results and previous photos stay local. A retry of either
         // would ask a different question without the original context.
@@ -625,6 +648,15 @@ struct ConversationView: View {
             } else {
                 proxy.scrollTo(lastVisible.id, anchor: .bottom)
             }
+        }
+    }
+
+    private func requestRetry() {
+        if let id = conversationManager.retryNeedsConfirmation {
+            pendingResend = id
+            showingResendConfirmation = true
+        } else {
+            Task { await conversationManager.retryLastMessage() }
         }
     }
 

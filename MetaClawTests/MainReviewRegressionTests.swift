@@ -22,24 +22,25 @@ private enum ReviewFixture {
 
 @MainActor
 struct MainReviewGatewayTests {
-    @Test func pairingTokensStayWithTheirEndpointAndLegacyTokenIsNeverPresented() {
+    @Test func pairingTokensStayWithTheirEndpointAndLegacyTokenIsNeverPresented() throws {
         let service = OpenClawService(settings: ReviewFixture.settings())
         let a = "wss://a-\(UUID().uuidString).example", b = "wss://b-\(UUID().uuidString).example"
-        let oldLegacy = KeychainHelper.load(key: "ai.metaclaw.deviceToken")
+        let oldLegacy = try KeychainHelper.load(key: "ai.metaclaw.deviceToken")
         defer {
-            KeychainHelper.save(key: "ai.metaclaw.deviceToken", data: oldLegacy ?? Data())
-            service.setDeviceToken(nil, for: a); service.setDeviceToken(nil, for: b)
+            try? KeychainHelper.save(key: "ai.metaclaw.deviceToken", data: oldLegacy ?? Data())
+            try? service.setDeviceToken(nil, for: a)
+            try? service.setDeviceToken(nil, for: b)
         }
-        KeychainHelper.save(key: "ai.metaclaw.deviceToken", data: Data("unowned-legacy-token".utf8))
-        #expect(service.deviceToken(for: a) == nil)
-        #expect(service.deviceToken(for: b) == nil)
-        service.setDeviceToken("A", for: a)
-        service.setDeviceToken("B", for: b)
-        #expect(service.deviceToken(for: a) == "A")
-        #expect(service.deviceToken(for: b) == "B")
-        service.setDeviceToken(nil, for: b)
-        #expect(service.deviceToken(for: a) == "A")
-        #expect(service.deviceToken(for: b) == nil)
+        try KeychainHelper.save(key: "ai.metaclaw.deviceToken", data: Data("unowned-legacy-token".utf8))
+        #expect(try service.deviceToken(for: a) == nil)
+        #expect(try service.deviceToken(for: b) == nil)
+        try service.setDeviceToken("A", for: a)
+        try service.setDeviceToken("B", for: b)
+        #expect(try service.deviceToken(for: a) == "A")
+        #expect(try service.deviceToken(for: b) == "B")
+        try service.setDeviceToken(nil, for: b)
+        #expect(try service.deviceToken(for: a) == "A")
+        #expect(try service.deviceToken(for: b) == nil)
     }
 
     @Test func cancelledDialClosesItsOwnedSocketInsteadOfLeavingConnecting() async throws {
@@ -161,7 +162,7 @@ struct MainReviewGatewayTests {
         let scope = try #require(settings.sharingScope)
         try #require(settings.approveSharing(for: scope))
         let service = OpenClawService(settings: settings)
-        defer { service.disconnect(); service.setDeviceToken(nil, for: settings.gatewayAddress) }
+        defer { service.disconnect(); try? service.setDeviceToken(nil, for: settings.gatewayAddress) }
         service.openSocketForTesting = { _ in true }
         service.startListeningForTesting = {}
         var oldSocket: URLSessionWebSocketTask?
@@ -187,7 +188,7 @@ struct MainReviewGatewayTests {
         await oldAttempt.value
         #expect(service.isConnected)
         #expect(sent.count == 1)
-        #expect(service.deviceToken(for: settings.gatewayAddress) == "new-pairing")
+        #expect(try service.deviceToken(for: settings.gatewayAddress) == "new-pairing")
         let frame = try #require(sent.first?.data(using: .utf8))
         let json = try #require(JSONSerialization.jsonObject(with: frame) as? [String: Any])
         let params = try #require(json["params"] as? [String: Any])
@@ -269,7 +270,7 @@ struct MainReviewActionTests {
         var handoffs = 0
         actions.navigationSearchForTesting = { _ in try await withCheckedThrowingContinuation { search = $0 } }
         actions.navigationHandoffForTesting = { _, _ in handoffs += 1; return true }
-        let task = Task { await actions.executeAction(.init(name: "location_navigate", params: ["destination": "Coffee"])) }
+        let task = Task { await actions.executeAction(.init(name: "location_navigate", params: ["destination": "Coffee"]), authorized: { true }) }
         for _ in 0..<10_000 where search == nil { await Task.yield() }
         let completion = try #require(search)
         task.cancel()
@@ -287,7 +288,7 @@ struct MainReviewActionTests {
         var handedOff: MKMapItem?
         var handedOptions: [String: Any] = [:]
         actions.navigationHandoffForTesting = { item, options in handedOff = item; handedOptions = options; return true }
-        let result = await actions.executeAction(.init(name: "location_navigate", params: ["destination": "Coffee", "mode": "walking"]))
+        let result = await actions.executeAction(.init(name: "location_navigate", params: ["destination": "Coffee", "mode": "walking"]), authorized: { true })
         #expect(handedOff === item)
         #expect(handedOptions[MKLaunchOptionsDirectionsModeKey] as? String == MKLaunchOptionsDirectionsModeWalking)
         #expect(result.contains("Selected Coffee"))

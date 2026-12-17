@@ -73,7 +73,7 @@ struct MetaClawApp: App {
         #endif
         let openClaw = OpenClawService(settings: settings)
         let glassesManager = GlassesConnectionManager()
-        let glassesDisplay = GlassesDisplayService(glasses: glassesManager)
+        let glassesDisplay = GlassesDisplayService(glasses: glassesManager, settings: settings)
         let speechService = SpeechRecognitionService()
         let ttsService = TextToSpeechService()
         let elevenLabs = ElevenLabsService(settings: settings)

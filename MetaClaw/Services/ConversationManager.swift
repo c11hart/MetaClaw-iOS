@@ -34,9 +34,14 @@ final class ConversationManager {
     /// MetaClaw.app, where the Documents file is the USER'S transcript — merely
     /// constructing a manager read it, and one turn overwrote it.
     private let historyURL: URL
+    private let history: ConversationHistory
+    private(set) var historyUnavailable = false
+    private(set) var historyNotice: String?
+
     /// The neutral row that closes a turn the user cancelled after the request
     /// may have reached the gateway. See `abandonCancelledTurn`.
-    static let cancelledTurnNotice = "Cancelled."
+    nonisolated static let cancelledTurnNotice = "Cancelled."
+    static let uncertainNotice = "The gateway may have acted on this request. Check before sending it again."
 
     /// The hands-free loop that currently owns the wake word, if any.
     /// Replaced by every `startHandsFreeConversation` and cleared by every
@@ -60,6 +65,9 @@ final class ConversationManager {
     /// Always nil in the app.
     @ObservationIgnored var capturePhotoForTesting: (@MainActor () async -> Data?)?
 
+    /// Simulate a connection failure before the transport accepts a request.
+    @ObservationIgnored var beforeChatSendForTesting: (@MainActor () throws -> Void)?
+
     init(
         openClawService: OpenClawService,
         speechService: SpeechRecognitionService,
@@ -68,7 +76,8 @@ final class ConversationManager {
         displayService: GlassesDisplayService,
         deviceActions: DeviceActionsService,
         settings: AppSettings,
-        historyURL: URL? = nil
+        historyURL: URL? = nil,
+        history: ConversationHistory = ConversationHistory()
     ) {
         self.openClawService = openClawService
         self.speechService = speechService
@@ -79,15 +88,8 @@ final class ConversationManager {
         self.settings = settings
         self.historyURL = historyURL ?? Self.messagesFileURL
 
-        // Load persisted messages or start fresh
-        if let loaded = Self.loadMessages(at: self.historyURL) {
-            self.messages = loaded
-        } else {
-            messages.append(ChatMessage(
-                role: .system,
-                content: settings.fullSystemPrompt
-            ))
-        }
+        self.history = history
+        restoreHistory()
 
         // A rename the speech service adopted into a wake loop that is already
         // listening, once the name has settled. The status line is written
@@ -103,6 +105,8 @@ final class ConversationManager {
     /// Do not record an unsent question for later replay or start a
     /// capture for a configured gateway awaiting the user's decision.
     private func sharingIsReady() -> Bool {
+        retryHistoryRead()
+        guard !historyUnavailable else { return false }
         guard settings.sharingNeedsReview else { return true }
         currentError = .unknown(AppSettings.reviewSharingNotice)
         return false
@@ -125,7 +129,6 @@ final class ConversationManager {
         }
         let userMessage = ChatMessage(role: .user, content: text, gatewaySessionID: settings.gatewaySessionID)
         messages.append(userMessage)
-        saveMessages()
         playHaptic(.light) // Message sent
         await getResponse()
     }
@@ -420,8 +423,6 @@ final class ConversationManager {
                 gatewaySessionID: session
             )
             messages.append(userMessage)
-            saveMessages()
-            if photo != nil { glassesManager.latestPhotoData = nil }
 
             await getResponse(
                 turnAlreadyReserved: true,
@@ -652,8 +653,6 @@ final class ConversationManager {
             gatewaySessionID: session
         )
         messages.append(userMessage)
-        saveMessages()
-        glassesManager.latestPhotoData = nil
 
         await getResponse(turnAlreadyReserved: true, attachment: .manualPhoto(messageID: userMessage.id))
     }
@@ -670,27 +669,10 @@ final class ConversationManager {
     /// than reported as a failure.
     static let capturePhotoTimeout: Duration = .seconds(4)
 
-    /// This request's own photo, or nil if none arrived in time.
-    ///
-    /// `latestPhotoData` is a mailbox, not a reply: it holds whatever capture
-    /// landed last, including one taken from the Glasses tab minutes ago.
-    /// Read after a fixed wait, a slow capture attached THAT picture and "What
-    /// do you see?" was answered confidently about the wrong room — so the box
-    /// is emptied first, and only what arrives after this shutter is taken.
+    /// Preview and question shutters share the camera's single request slot.
     private func requestFreshPhoto(timeout: Duration) async -> Data? {
         guard glassesManager.isStreaming else { return nil }
-        glassesManager.latestPhotoData = nil
-        glassesManager.capturePhoto()
-        let clock = ContinuousClock()
-        let deadline = clock.now + timeout
-        while clock.now < deadline {
-            if let data = glassesManager.latestPhotoData { return data }
-            // A stream that stopped will deliver nothing, and a cancelled wait
-            // is a teardown; neither is worth the rest of the budget.
-            guard glassesManager.isStreaming, !Task.isCancelled else { return nil }
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        return glassesManager.latestPhotoData
+        return await glassesManager.requestFreshPhoto(timeout: timeout)
     }
 
     /// How long a voice turn waits for its own photo. Shorter than Capture &
@@ -701,15 +683,8 @@ final class ConversationManager {
     /// The photo a spoken turn carries: this turn's own frame while the
     /// glasses stream, or none.
     ///
-    /// Both voice paths used to read the mailbox as they found it. Hands-free
-    /// took whatever was in it, and only when it was empty fired the shutter
-    /// and read it again after a flat 500 ms, well inside the time a glasses
-    /// JPEG takes to arrive. The mic loop never fired the shutter at all. So a
-    /// photo taken on the Glasses tab minutes earlier, in another room, was
-    /// attached to the next thing said, and the model answered about it as if
-    /// it were the view now. `requestFreshPhoto` empties the mailbox before
-    /// its shutter and takes only what arrives after it. No photo in time
-    /// means the turn goes without one.
+    /// Recheck the grant after waiting, including an off/on change while
+    /// the shutter was in flight.
     private func voiceTurnPhoto() async -> (image: Data, grant: UUID)? {
         guard let grant = settings.voicePhotoGrant else { return nil }
         let image: Data?
@@ -722,17 +697,47 @@ final class ConversationManager {
         return (image, grant)
     }
 
+    private var initialMessages: [ChatMessage] {
+        [ChatMessage(role: .system, content: settings.fullSystemPrompt)]
+    }
+
+    private func restoreHistory() {
+        switch history.load(historyURL) {
+        case .available(let rows):
+            messages = rows.isEmpty ? initialMessages : rows
+            historyNotice = nil
+        case .recovered:
+            messages = initialMessages
+            historyNotice = "The chat file was damaged. A recovery copy was kept on this phone. Clear Chat also removes that copy."
+        case .unavailable:
+            historyUnavailable = true
+            historyNotice = "Chat history is unavailable. Unlock this phone and try again. Chat is paused to protect your history."
+            return
+        }
+        historyUnavailable = false
+    }
+
+    func retryHistoryRead() {
+        if historyUnavailable { restoreHistory() }
+    }
+
     func clearConversation() {
-        messages = [ChatMessage(
-            role: .system,
-            content: settings.fullSystemPrompt
-        )]
-        saveMessages()
+        guard !isProcessing, !historyUnavailable else { return }
+        do {
+            try history.clear(historyURL)
+            messages = initialMessages
+            historyNotice = nil
+            currentError = nil
+        } catch {
+            historyNotice = "Clear Chat failed. Your chat or its recovery copy may still be on this phone. Try Clear Chat again."
+        }
     }
 
     func deleteMessage(_ message: ChatMessage) {
+        guard !isProcessing, !historyUnavailable else { return }
+        let original = messages
         messages.removeAll { $0.id == message.id }
-        saveMessages()
+        if !saveMessages() { messages = original }
     }
 
     // MARK: - Private
@@ -796,8 +801,6 @@ final class ConversationManager {
                 gatewaySessionID: session
             )
             messages.append(userMessage)
-            saveMessages()
-            if photo != nil { glassesManager.latestPhotoData = nil }
 
             await getResponse(
                 turnAlreadyReserved: true,
@@ -838,7 +841,14 @@ final class ConversationManager {
         currentError = nil
     }
 
-    func retryLastMessage() async {
+    var retryNeedsConfirmation: UUID? {
+        guard ConversationView.retryWouldReaskLastTurn(messages),
+              let question = messages.last(where: { $0.role == .user }) else { return nil }
+        if question.delivery == .notSent, messages.last?.content != Self.cancelledTurnNotice { return nil }
+        return question.id
+    }
+
+    func retryLastMessage(confirmedID: UUID? = nil) async {
         guard sharingIsReady() else { return }
         // Refuse BEFORE touching the transcript. `getResponse` drops a
         // re-entrant turn silently, so a retry tapped while another turn was
@@ -853,7 +863,8 @@ final class ConversationManager {
         }
         // A photo needs a new capture. A device reading was authorized for
         // one follow-up and cannot be requested again by replaying history.
-        guard ConversationView.retryWouldReaskLastTurn(messages) else { return }
+        guard ConversationView.retryWouldReaskLastTurn(messages),
+              retryNeedsConfirmation == confirmedID else { return }
         if let previous = messages.last(where: { $0.role == .user }),
            previous.gatewaySessionID != settings.gatewaySessionID {
             currentError = .unknown("The gateway changed. Ask a new question to start a fresh conversation.")
@@ -864,17 +875,9 @@ final class ConversationManager {
         // rather than something to answer. Histories written before failures
         // were recorded as assistant messages still carry the older `.system`
         // "Error:" shape, so both are recognised.
-        // The "Cancelled." row a cancelled turn leaves is stripped for the
-        // same reason: Retry is still offered on a cancelled turn — it is one
-        // of the three trailers `ConversationView.retryWouldReaskLastTurn`
-        // looks past — and it must ask the question again rather than continue
-        // from a row that answers it.
-        if let last = messages.last,
-           (last.role == .assistant && last.content.hasPrefix("⚠️"))
-            || (last.role == .assistant && last.content == Self.cancelledTurnNotice)
-            || (last.role == .system && last.content.hasPrefix("Error:")) {
-            messages.removeLast()
-        }
+        if messages.last?.isLocalFailure == true { messages.removeLast() }
+        guard messages.last?.role == .user else { return }
+        if confirmedID != nil { markQuestion(.uncertain) }
         await getResponse()
     }
 
@@ -905,6 +908,11 @@ final class ConversationManager {
         let reply = deviceActions.parseActions(from: text)
         guard !reply.1.isEmpty else { return reply }
         guard let grant, grant == settings.deviceActionGrant else { return (Self.blockedActionNotice, []) }
+        // The model cannot report an action as completed before the user
+        // has even reviewed it. Speak and record the actual iOS outcome.
+        if reply.1.contains(where: \.needsReview) {
+            return ("The model requested a device action.", reply.1)
+        }
         return reply
     }
 
@@ -912,14 +920,32 @@ final class ConversationManager {
     /// permission changed and never forward results under another approval.
     func runActions(
         _ actions: [DeviceAction], grant: UUID,
-        execute: @MainActor (DeviceAction) async -> String
+        execute: @MainActor (DeviceAction) async -> String?
     ) async -> [String]? {
         var results: [String] = []
         for action in actions {
             guard !Task.isCancelled, settings.deviceActionGrant == grant else { return nil }
-            results.append(await execute(action))
+            guard let result = await execute(action) else { return nil }
+            results.append(result)
         }
         guard !Task.isCancelled, settings.deviceActionGrant == grant else { return nil }
+        return results
+    }
+
+    func runReviewedActions(_ actions: [DeviceAction], grant: UUID, session: UUID) async -> [String]? {
+        // A later prompt, lookup or handoff can outlive an earlier read's
+        // approval. Recheck the whole set before releasing any private data.
+        var readGrants: [DeviceActionAuthorization] = []
+        let results = await runActions(actions, grant: grant) { action in
+            guard readGrants.allSatisfy({ $0() }) else { return nil }
+            return await deviceActions.review.run(
+                action, settings: settings, session: session, grant: grant
+            ) { reviewed, authorized in
+                if reviewed.isPrivateRead { readGrants.append(authorized) }
+                return await deviceActions.executeAction(reviewed, authorized: authorized)
+            }
+        }
+        guard readGrants.allSatisfy({ $0() }) else { return nil }
         return results
     }
 
@@ -938,13 +964,24 @@ final class ConversationManager {
         // exit early or throw.
         defer { isProcessing = false }
 
+        guard let turn = messages.last, turn.role == .user else { return }
         let session = settings.gatewaySessionID
+        // A failed resend cannot prove that the original attempt was safe.
+        let alreadyUncertain = turn.delivery == .uncertain
+        markQuestion(.uncertain)
+        guard saveMessages() else {
+            // Never dispatch with an older, retryable state still on disk.
+            markQuestion(alreadyUncertain ? .uncertain : .notSent)
+            currentError = .unknown("Question not sent. Check storage and try again.")
+            statusMessage = "Ready"
+            return
+        }
         refreshSystemPrompt()
 
         // Auto-reconnect if WebSocket dropped
         guard await ensureConnected() else {
             // Torn down while reconnecting: not an outage. See the declaration.
-            if Task.isCancelled { abandonCancelledTurn(mayHaveReachedGateway: false); return }
+            if Task.isCancelled { abandonCancelledTurn(mayHaveReachedGateway: alreadyUncertain); return }
             // What the dial actually found, where it found something the user
             // can act on — see `chatConnectFailure`. Still retryable when it
             // is an outage: nothing was sent.
@@ -952,6 +989,7 @@ final class ConversationManager {
                 given: openClawService.connectionState,
                 gatewayAddress: settings.gatewayAddress
             )
+            markQuestion(alreadyUncertain ? .uncertain : .notSent)
             currentError = failure
             statusMessage = "Ready"
             // Recorded as an ASSISTANT message rather than a `.system` one. The
@@ -989,11 +1027,17 @@ final class ConversationManager {
                 try Task.checkCancellation()
                 guard settings.gatewaySessionID == session else { throw CancellationError() }
                 let actionGrant = settings.deviceActionGrant
+                guard messages.last?.id == turn.id else { throw CancellationError() }
+                // Keep the on-disk and live rows excluded until we get a reply.
+                var outgoing = messages
+                outgoing[outgoing.count - 1].delivery = nil
+                try beforeChatSendForTesting?()
                 let responseText = try await openClawService.sendMessage(
-                    messages: messages, attachment: attachment
+                    messages: outgoing, attachment: attachment
                 )
                 try Task.checkCancellation()
                 guard settings.gatewaySessionID == session else { throw CancellationError() }
+                markQuestion(nil)
                 let (cleanedText, actions) = permittedReply(responseText, grant: actionGrant)
 
                 // A reply with no words and no actions rendered as an empty
@@ -1023,8 +1067,8 @@ final class ConversationManager {
                 // Execute any device actions
                 if !actions.isEmpty, let actionGrant {
                     statusMessage = "Executing..."
-                    guard let actionResults = await runActions(
-                        actions, grant: actionGrant, execute: deviceActions.executeAction
+                    guard let actionResults = await runReviewedActions(
+                        actions, grant: actionGrant, session: session
                     ) else {
                         let notice = "Device actions stopped. Check for changes before trying again."
                         messages.append(ChatMessage(role: .assistant, content: notice))
@@ -1034,23 +1078,38 @@ final class ConversationManager {
                         return
                     }
 
-                    // Results are carried only by this turn's follow-up.
                     let resultText = actionResults.joined(separator: "\n")
-
-                    // For data-fetching actions, re-query the bot with the result
-                    let dataActions = Set(["calendar_today", "calendar_upcoming",
-                                           "contact_lookup", "location_current",
-                                           "location_search"])
-                    let hasDataAction = actions.contains { dataActions.contains($0.name) }
-
-                    if hasDataAction {
-                        // Get the bot to summarize the result naturally
-                        await finishDataTurn(resultText: resultText, grant: actionGrant) {
-                            self.refreshSystemPrompt()
-                            return try? await self.openClawService.sendMessage(
-                                messages: self.messages,
-                                attachment: .actionResult(text: resultText, grant: actionGrant)
-                            )
+                    if actions.contains(where: \.needsReview) {
+                        // Only approved reads go to the gateway. Keep handoff
+                        // receipts and iOS refusals local even in a mixed batch.
+                        var readings: [String] = []
+                        var receipts: [String] = []
+                        for (action, result) in zip(actions, actionResults) {
+                            if !action.isPrivateRead {
+                                receipts.append(result)
+                            } else if DeviceActionsService.resultIsFailure(result) {
+                                // Contact names can start with a failure prefix.
+                                // Never persist a raw private reading as a receipt.
+                                receipts.append("Could not complete the lookup. Check the request and your iOS permissions.")
+                            } else {
+                                readings.append(result)
+                            }
+                        }
+                        if !readings.isEmpty {
+                            let data = readings.joined(separator: "\n")
+                            await finishDataTurn(resultText: data, grant: actionGrant) {
+                                self.refreshSystemPrompt()
+                                return try? await self.openClawService.sendMessage(
+                                    messages: self.messages,
+                                    attachment: .actionResult(text: data, grant: actionGrant)
+                                )
+                            }
+                        }
+                        if !receipts.isEmpty, !Task.isCancelled, settings.deviceActionGrant == actionGrant {
+                            let notice = receipts.joined(separator: "\n")
+                            messages.append(ChatMessage(role: .assistant, content: notice))
+                            saveMessages()
+                            await deliver(notice)
                         }
                     } else {
                         // For action-only commands (create event, set timer,
@@ -1120,7 +1179,9 @@ final class ConversationManager {
         if Task.isCancelled { abandonCancelledTurn(mayHaveReachedGateway: true); return }
         consecutiveErrors += 1
 
-        let appError = AppError.from(lastError!)
+        let undelivered = !alreadyUncertain && Self.failedBeforeDelivery(lastError!)
+        markQuestion(undelivered ? .notSent : .uncertain)
+        let appError = undelivered ? AppError.from(lastError!) : .unknown(Self.uncertainNotice)
         currentError = appError
         statusMessage = "Ready"
 
@@ -1174,25 +1235,24 @@ final class ConversationManager {
     /// a refused handshake.
     static let handshakeRefusalPrefix = "Handshake failed"
 
-    /// Whether the send loop may go round again after `error`.
-    ///
-    /// Two failures are not the fast transient kind the retries exist for:
-    ///
-    /// - `parseError` is a 200 whose body could not be read: the gateway ran
-    ///   the turn. Sending it again runs it again — twice more, before this
-    ///   loop gave up — and whatever the agent did on the way (memory it
-    ///   wrote, tools it called) happened three times.
-    /// - An attempt that took longer than `longAttemptCutoff`. A refused
-    ///   connection or a reset comes back in seconds; one that ran for half a
-    ///   minute or more had the request sitting at the gateway, possibly being
-    ///   answered, until the 60-second request timeout fired. Two more of
-    ///   those froze chat and hands-free for three minutes to re-run a turn
-    ///   that may well have finished.
-    ///
-    /// Both still end in the ⚠️ row, so Retry remains the user's call.
+    private func markQuestion(_ delivery: ChatMessage.Delivery?) {
+        guard messages.last?.role == .user else { return }
+        messages[messages.count - 1].delivery = delivery
+    }
+
+    /// A fast timeout, reset or HTTP error says nothing about whether
+    /// the gateway already acted. Only connection setup failures qualify.
+    nonisolated static func failedBeforeDelivery(_ error: Error) -> Bool {
+        guard let failure = error as? URLError else { return false }
+        switch failure.code {
+        case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet:
+            return true
+        default: return false
+        }
+    }
+
     nonisolated static func sendFailureIsRetryable(_ error: Error, attemptDuration: TimeInterval) -> Bool {
-        if case OpenClawError.parseError = error { return false }
-        return attemptDuration < longAttemptCutoff
+        attemptDuration < longAttemptCutoff && failedBeforeDelivery(error)
     }
 
     nonisolated static let longAttemptCutoff: TimeInterval = 30
@@ -1224,6 +1284,7 @@ final class ConversationManager {
 
         let summary = await followUp()
         if Task.isCancelled || settings.deviceActionGrant != grant {
+            messages.excludeCancelledFollowUp()
             messages.append(ChatMessage(role: .assistant, content: Self.cancelledTurnNotice))
             saveMessages()
             statusMessage = "Ready"
@@ -1323,7 +1384,7 @@ final class ConversationManager {
         // The question this answers, shown small above the text. It is what
         // makes a card legible when you look up half a minute later.
         let prompt = messages.last(where: { $0.role == .user })?.content
-        Task { await displayService.showAnswer(text, title: prompt) }
+        displayService.enqueueAnswer(text, title: prompt)
     }
 
     // MARK: - Haptics
@@ -1335,7 +1396,9 @@ final class ConversationManager {
 
     // MARK: - Persistence
 
-    private func saveMessages() {
+    @discardableResult
+    private func saveMessages() -> Bool {
+        guard !historyUnavailable else { return false }
         // Keep only the last 200 messages to avoid unbounded growth — but
         // always retain the system prompt: if it falls off the window, every
         // post-relaunch gateway turn silently runs with no persona at all.
@@ -1365,8 +1428,11 @@ final class ConversationManager {
             try data.write(to: historyURL,
                            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             excludeFromBackup(historyURL)
+            if historyNotice == Self.writeFailure { historyNotice = nil }
+            return true
         } catch {
-            // Persistence failure is non-critical
+            historyNotice = Self.writeFailure
+            return false
         }
     }
 
@@ -1377,55 +1443,11 @@ final class ConversationManager {
         try? mutableURL.setResourceValues(values)
     }
 
-    /// Decodes a message, or nothing, without failing its whole array.
-    ///
-    /// `[ChatMessage].self` is all-or-nothing: a single element this build
-    /// cannot represent — an unknown `role` written by a newer version, one
-    /// truncated entry — throws, `loadMessages` returns nil, `init` starts
-    /// fresh, and the next save overwrites the file. The user's entire history
-    /// disappears silently. Dropping the one unreadable entry keeps the rest.
-    private struct LenientMessage: Decodable {
-        let message: ChatMessage?
-        init(from decoder: Decoder) throws {
-            message = try? ChatMessage(from: decoder)
-        }
-    }
+    private static let writeFailure = "Couldn’t save your chat changes. Check storage and try again."
 
-    /// The history at `url`, or nil when there is none to load.
-    ///
-    /// Not private: the tests read scratch transcripts back through it.
+    /// Scratch transcripts use the same decoding and recovery path as the app.
     static func loadMessages(at url: URL) -> [ChatMessage]? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        do {
-            let data = try Data(contentsOf: url)
-            let rows = try JSONDecoder().decode([LenientMessage].self, from: data)
-            let messages = rows.compactMap(\.message)
-            if messages.isEmpty {
-                // Rows this build cannot read AT ALL — a history written by a
-                // newer build with a required field or a role this one lacks —
-                // is the all-rows case of the corruption handled below, not an
-                // empty file. Reported as nil, `init` seeded a persona and the
-                // first save overwrote a transcript a later build could have
-                // migrated. Same sidecar as the throwing case. An empty array
-                // is still just nil, with nothing set aside.
-                if !rows.isEmpty { quarantine(url) }
-                return nil
-            }
-            return messages
-        } catch {
-            // Unreadable as a whole (truncated write, or a locked read). Move it
-            // aside rather than letting the next save silently overwrite what
-            // may still be a recoverable history.
-            quarantine(url)
-            return nil
-        }
-    }
-
-    /// Set an unreadable history aside as `.corrupt`, replacing the previous
-    /// sidecar so the most recent unreadable copy is the one that survives.
-    private static func quarantine(_ url: URL) {
-        let sidecar = url.appendingPathExtension("corrupt")
-        try? FileManager.default.removeItem(at: sidecar)
-        try? FileManager.default.moveItem(at: url, to: sidecar)
+        guard case .available(let rows) = ConversationHistory().load(url), !rows.isEmpty else { return nil }
+        return rows
     }
 }

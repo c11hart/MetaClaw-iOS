@@ -8,6 +8,7 @@ struct SettingsView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var sharingReview: AppSettings.SharingScope?
+    @State private var savedRemovalFailed = false
     @State private var searchText = ""
     @State private var isTestingVoice = false
     @State private var confirmElevenLabs = false
@@ -187,7 +188,7 @@ struct SettingsView: View {
             #endif
             PrivacyToggle(
                 title: "Automatic device actions",
-                explanation: "The model can read contacts, calendar and location, create events and reminders, set timers, and open links or other apps without asking each time. Read results go to your gateway and model. Untrusted content can trick the model into taking unwanted actions. Only enable this for a gateway you trust.",
+                explanation: "The model can create events, reminders, notifications and timers automatically. Each private read or request to open a link or another app needs your approval in MetaClaw on your iPhone within 60 seconds. Read results go to your gateway and model. Only enable this for a gateway you trust.",
                 identifier: "settings.device-actions",
                 enabled: settings.deviceActionsEnabled
             )
@@ -202,23 +203,32 @@ struct SettingsView: View {
         @Binding var enabled: Bool
         @State private var confirming = false
 
+        private func requestChange(_ requested: Bool) {
+            if requested { confirming = true }
+            else { enabled = false }
+        }
+
         var body: some View {
-            Toggle(isOn: Binding(
-                get: { enabled },
-                set: { requested in
-                    if requested { confirming = true }
-                    else { enabled = false }
+            // Keep the switch's activation point on the control, independent
+            // of wrapping and Dynamic Type in the explanation below it.
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(title)
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture { requestChange(!enabled) }
+                        .accessibilityHidden(true)
+                    Toggle(title, isOn: Binding(get: { enabled }, set: requestChange))
+                        .labelsHidden()
+                        .accessibilityLabel(title)
+                        .accessibilityIdentifier(identifier)
                 }
-            )) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.subheadline.weight(.medium))
-                    Text(explanation)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Text(explanation)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .accessibilityIdentifier(identifier)
             .alert("Enable \(title.lowercased())?", isPresented: $confirming) {
                 Button("Cancel", role: .cancel) {}
                 Button("Enable") { enabled = true }
@@ -331,7 +341,7 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Text("Changing the address clears the token field. Saved connections keep their own tokens. Changing the address, token or model starts a new chat context and turns off sharing.")
+                Text("Addresses use TLS by default except on loopback. To use an unencrypted local gateway, enter http:// or ws:// explicitly. Changing the address clears the token field. Saved connections keep their own tokens. Changing the address, token or model starts a new chat context and turns off sharing.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -345,6 +355,14 @@ struct SettingsView: View {
                     removalTitle: "Forget the gateway token?",
                     removalMessage: SecretFieldEditor.gatewayTokenRemovalMessage
                 )
+
+                GatewayStorageNotice(settings: self.settings)
+                if savedRemovalFailed {
+                    Label("The saved connection could not be removed. Unlock this iPhone and retry removal.",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 settingsField(
                     label: "Model",
@@ -398,6 +416,7 @@ struct SettingsView: View {
                 // asks before anything is erased, and nothing is checked until
                 // that has been answered.
                 guard gatewayTokenEditor.commit(to: self.settings) != .awaitingRemovalConfirmation else { return }
+                guard self.settings.canReviewGatewaySharing else { return }
                 if self.settings.sharingNeedsReview, let scope = self.settings.sharingScope {
                     sharingReview = scope
                     return
@@ -471,7 +490,7 @@ struct SettingsView: View {
         .accessibilityValue(connection.address)
         .contextMenu {
             Button(role: .destructive) {
-                self.settings.removeConnection(connection)
+                savedRemovalFailed = !self.settings.removeConnection(connection)
             } label: {
                 Label("Remove", systemImage: "trash")
             }
@@ -481,7 +500,7 @@ struct SettingsView: View {
     /// Switch to (or reconnect) a saved connection and dial it.
     private func switchToSavedConnection(_ connection: SavedConnection,
                                          tokenChoice: AppSettings.SavedTokenChoice) {
-        self.settings.loadConnection(connection, unboundTokenChoice: tokenChoice)
+        guard settings.loadConnection(connection, unboundTokenChoice: tokenChoice) else { return }
         if settings.sharingNeedsReview, let scope = settings.sharingScope {
             sharingReview = scope
             return
@@ -959,7 +978,7 @@ final class SecretFieldEditor {
 
     /// The Token fields' removal message, shared so Settings and onboarding
     /// describe the same erase the same way.
-    static let gatewayTokenRemovalMessage = "The token is deleted from this iPhone, and requests to your gateway go without one until you enter it again."
+    static let gatewayTokenRemovalMessage = "This removes the active gateway token and stops sharing. Saved connections keep their own copies until you remove them."
 
     /// Which secret this field edits.
     let keyPath: ReferenceWritableKeyPath<AppSettings, String>
@@ -1159,6 +1178,44 @@ struct GatewaySharingReview: View {
                     Button("Cancel") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+/// Shared by onboarding and Settings. A pending replacement never survives
+/// process exit as plaintext and cannot be retried with the old saved value.
+struct GatewayStorageNotice: View {
+    let settings: AppSettings
+    @State private var confirmRemoval = false
+
+    var body: some View {
+        if let notice = settings.savedConnectionNotice {
+            Label(notice, systemImage: "exclamationmark.triangle")
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let issue = settings.gatewayStorageIssue {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(issue.message, systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+                switch issue {
+                case .unreadable, .unsaved, .deletion:
+                    Button(issue == .deletion ? "Retry removal" : "Retry Keychain") {
+                        settings.retryGatewayStorage()
+                    }
+                case .reenter:
+                    Button("Remove saved token", role: .destructive) { confirmRemoval = true }
+                        .confirmationDialog("Forget the gateway token?", isPresented: $confirmRemoval) {
+                            Button("Remove token", role: .destructive) {
+                                if settings.gatewayStorageIssue == .reenter { settings.gatewayToken = "" }
+                            }
+                        } message: { Text(SecretFieldEditor.gatewayTokenRemovalMessage) }
+                case .approval:
+                    EmptyView()
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

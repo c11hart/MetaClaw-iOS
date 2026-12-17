@@ -838,7 +838,7 @@ struct ShippedActionBoundsRegressions {
         service.calendarAccessGranted = true
 
         let result = await service.executeAction(
-            DeviceAction(name: "calendar_today", params: ["days": -30])
+            DeviceAction(name: "calendar_today", params: ["days": -30]), authorized: { true }
         )
 
         #expect(result.lowercased().contains("today"))
@@ -858,7 +858,7 @@ struct ShippedActionBoundsRegressions {
         service.calendarAccessGranted = true
 
         let result = await service.executeAction(
-            DeviceAction(name: "calendar_upcoming", params: ["days": 3650])
+            DeviceAction(name: "calendar_upcoming", params: ["days": 3650]), authorized: { true }
         )
 
         #expect(result.contains("14 days"))
@@ -973,22 +973,14 @@ struct GatewayTransportResolutionTests {
         #expect(OpenClawService.usesCleartextTransport("http://203.0.113.7:18789"))
     }
 
-    /// A bare private address resolves to cleartext deliberately: no public CA
-    /// will issue a certificate for a LAN address, so the documented LAN setup
-    /// could otherwise never connect, and the only workaround was typing
-    /// `http://` by hand — which is the same exposure, chosen blind.
-    ///
-    /// What must not drift is the other half of that bargain. A bare address
-    /// that is not PROVABLY private gets TLS, with no inference from how it
-    /// happens to be spelled.
-    @Test func aBareAddressGetsCleartextOnlyWhenItIsProvablyPrivate() {
-        // Provably private: RFC 1918, loopback, link-local, mDNS.
-        #expect(OpenClawService.usesCleartextTransport("192.168.1.100:18789"))
-        #expect(OpenClawService.usesCleartextTransport("10.0.0.4:18789"))
+    /// Local Wi-Fi can carry unrelated clients. Only the loopback demo
+    /// selects cleartext by default.
+    @Test func bareLocalAddressesUseTLSOutsideLoopback() {
+        for host in ["192.168.1.100", "10.0.0.4", "169.254.10.2", "gateway.local"] {
+            #expect(!OpenClawService.usesCleartextTransport(host + ":18789"))
+        }
         #expect(OpenClawService.usesCleartextTransport("127.0.0.1:18789"))
-        #expect(OpenClawService.usesCleartextTransport("169.254.10.2:18789"))
         #expect(OpenClawService.usesCleartextTransport("localhost:18789"))
-        #expect(OpenClawService.usesCleartextTransport("gateway.local:18789"))
 
         // Everything else is TLS.
         #expect(!OpenClawService.usesCleartextTransport("gateway.example.com:18789"))
@@ -1002,10 +994,10 @@ struct GatewayTransportResolutionTests {
     /// 172.32 are ordinary routable addresses; treating either as private
     /// would put a real internet host on the wire in the clear.
     @Test func theEdgesOfTheTwelveBitPrivateRangeAreHonoured() {
-        #expect(OpenClawService.usesCleartextTransport("172.16.0.1:18789"))
-        #expect(OpenClawService.usesCleartextTransport("172.31.255.254:18789"))
-        #expect(!OpenClawService.usesCleartextTransport("172.15.255.254:18789"))
-        #expect(!OpenClawService.usesCleartextTransport("172.32.0.1:18789"))
+        #expect(OpenClawService.gatewayEndpoint("ws://172.16.0.1:18789", chat: false)?.scheme == "ws")
+        #expect(OpenClawService.gatewayEndpoint("ws://172.31.255.254:18789", chat: false)?.scheme == "ws")
+        #expect(OpenClawService.gatewayEndpoint("ws://172.15.255.254:18789", chat: false) == nil)
+        #expect(OpenClawService.gatewayEndpoint("ws://172.32.0.1:18789", chat: false) == nil)
     }
 
     /// Spellings of one gateway that differ only in case, port, path or IPv6

@@ -22,7 +22,7 @@ Talk to your own [OpenClaw](https://docs.openclaw.ai/) assistant from your iPhon
 
 - **Chat by text or voice.** Choose your assistant’s name and wake word. The default is Nova. Use iOS speech or opt into ElevenLabs with your own credentials.
 - **Ask about a photo.** Select **Capture & Ask** to send a still image and “What do you see?” to a vision-capable model. To ask your own question aloud with a photo, opt into **Settings → Assistant → Photos with voice questions**. While streaming, that setting can send a new image with every spoken question.
-- **Choose what the assistant can access.** Device actions start off. If enabled, a model can request actions such as checking a calendar or creating a reminder without a new in-app prompt each time. [Review the data flows](PRIVACY.md) first.
+- **Choose what the assistant can access.** Device actions start off. If enabled, the assistant can create reminders or events automatically. You review each request to read private data or open an app on your iPhone. [Review the data flows](PRIVACY.md) first.
 
 ## Try the simulator demo
 
@@ -47,7 +47,14 @@ Use a Mac with Xcode and an iOS 26.2 or newer simulator. The optional demo serve
 
 **Treat your token as an administrator credential.** Use a trusted HTTPS address without credentials, redirects, query strings or fragments. Plain HTTP can expose both your token and your conversation. Keep tokens out of source, screenshots and issue reports.
 
-Changing the gateway, bearer token or model requires fresh approval. **Stop sharing** disconnects the gateway. **Clear Chat** removes local conversation history. ElevenLabs has its own switch under **Voice & listening**.
+Addresses without a scheme use HTTPS and WSS except on loopback. The simulator demo uses local HTTP and WebSockets. A local gateway can also use an explicit `http://` or `ws://` address. Review the cleartext warning before connecting.
+
+Changing the gateway, bearer token or model requires fresh approval. If the Keychain cannot save or remove a credential, unlock the phone and retry the change before approving sharing. Older installations may ask for a new review to bind approval to the saved credential. **Stop sharing** disconnects the gateway. ElevenLabs has its own switch under **Voice & listening**.
+
+## If a chat is interrupted
+
+- **Missing reply.** The gateway may have acted even if a reply never arrived. Check the result before selecting **Send Again**. MetaClaw retries automatically only for connection failures before delivery. Cancelled and unanswered questions stay out of later requests.
+- **Locked history.** Unlock the phone and choose **Try Again** if chat stays paused. **Clear Chat** removes the transcript and any local recovery copy. If it fails, the app tells you so you can retry. Your gateway may retain its own records.
 
 ## Run on an iPhone with glasses
 

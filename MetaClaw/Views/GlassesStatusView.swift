@@ -69,16 +69,10 @@ struct GlassesStatusView: View {
                 .padding(.top, 20)
                 .padding(.bottom, 24)
                 .task(id: glassesManager.latestPhotoData) {
-                    guard let data = glassesManager.latestPhotoData else { return }
-                    let decoded = await Self.decodeCapture(data)
-                    // Publish only if this is still the newest capture, or if
-                    // the mailbox has been emptied by the stream standing down
-                    // (nothing else is coming, so this decode is the last word).
-                    // Testing cancellation instead would throw the image away
-                    // in exactly that teardown case, because clearing the bytes
-                    // is itself what cancels this task.
-                    let current = glassesManager.latestPhotoData
-                    guard let decoded, current == nil || current == data else { return }
+                    capturedPhoto = nil
+                    guard let data = glassesManager.latestPhotoData,
+                          let decoded = await Self.decodeCapture(data),
+                          !Task.isCancelled, glassesManager.latestPhotoData == data else { return }
                     capturedPhoto = decoded
                 }
             }
@@ -424,7 +418,11 @@ struct GlassesStatusView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Button {
-                    Task { await glassesManager.requestCameraPermission() }
+                    let generation = glassesManager.selectionGeneration
+                    Task {
+                        guard glassesManager.ownsSelection(generation) else { return }
+                        await glassesManager.requestCameraPermission()
+                    }
                 } label: {
                     Label("Request Camera Access", systemImage: "lock.shield")
                         .font(.caption)
@@ -439,7 +437,11 @@ struct GlassesStatusView: View {
 
             if glassesManager.isStreaming {
                 Button {
-                    Task { await glassesManager.stopStreaming() }
+                    let generation = glassesManager.selectionGeneration
+                    Task {
+                        guard glassesManager.ownsSelection(generation) else { return }
+                        await glassesManager.stopStreaming()
+                    }
                 } label: {
                     Label("Stop Stream", systemImage: "stop.fill")
                         .font(.caption)
@@ -457,7 +459,11 @@ struct GlassesStatusView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                 Button {
-                    Task { await glassesManager.startStreaming() }
+                    let generation = glassesManager.selectionGeneration
+                    Task {
+                        guard glassesManager.ownsSelection(generation) else { return }
+                        await glassesManager.startStreaming()
+                    }
                 } label: {
                     Label("Start Stream", systemImage: "video.fill")
                         .font(.caption)
@@ -476,25 +482,12 @@ struct GlassesStatusView: View {
         // The permission lives in the Meta AI app, so it can change while we
         // are in the background: re-read it each time the card appears rather
         // than trusting the last answer.
-        .task { await glassesManager.refreshCameraPermission() }
+        .task(id: glassesManager.selectionGeneration) { await glassesManager.refreshCameraPermission() }
     }
 
     // MARK: - Live Preview
 
-    /// Whether `message` is a refusal `GlassesConnectionManager.capturePhoto()`
-    /// just wrote, meaning the shutter never fired.
-    ///
-    /// The Capture button played its white flash unconditionally, at tap time —
-    /// so a capture the device refused (the stream down, the hinges closing)
-    /// looked exactly like one that worked, and the "Last Photo" card below went
-    /// on showing the previous photo as if it were the new one. The flash is a
-    /// shutter confirmation, so it may only play for a shutter that fired.
-    ///
-    /// `capturePhoto()` is synchronous and reports refusal only by writing
-    /// `lastError` — one of two sentences — so reading it after the call is how
-    /// the button knows. Matched by prefix, the way
-    /// `DeviceActionsService.resultIsFailure` matches its strings, so a reworded
-    /// tail cannot silently turn a refusal back into a shutter.
+    /// Only clear an old capture error when trying the shutter again.
     static func isCaptureFailure(_ message: String?) -> Bool {
         guard let message else { return false }
         return message.hasPrefix("Photo capture failed")
@@ -525,19 +518,10 @@ struct GlassesStatusView: View {
             }
 
             Button {
-                // Clear this button's OWN previous refusal first, so what
-                // `lastError` holds after the call belongs to this tap.
-                // `capturePhoto()` writes the same sentence every time and
-                // never clears it on success, so "unchanged" cannot tell a
-                // second refusal from a capture that worked. Narrowed to the
-                // two capture sentences so a permission or stream message is
-                // never cleared by a tap that did not address it.
                 if Self.isCaptureFailure(glassesManager.lastError) {
                     glassesManager.dismissError()
                 }
-                glassesManager.capturePhoto()
-                // Visual feedback — for a shutter that actually fired.
-                guard !Self.isCaptureFailure(glassesManager.lastError) else { return }
+                guard glassesManager.capturePhoto() else { return }
                 withAnimation(.easeOut(duration: 0.15)) { showCaptureFlash = true }
                 Task {
                     try? await Task.sleep(for: .milliseconds(150))

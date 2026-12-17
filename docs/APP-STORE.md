@@ -27,7 +27,7 @@ Choose what to share
 Review the destination and model before connecting. Your gateway receives your prompts, recent conversation and transcribed questions. It may share them with other AI providers. You can stop future sharing in Connections and clear local chat separately.
 
 Optional device actions
-With your permission, your assistant can check your schedule, find a contact or add a reminder. Automatic actions start off. Once enabled, model replies can trigger actions without asking each time, and lookup results can go to your gateway. Only enable this for a gateway you trust.
+With your permission, your assistant can check your schedule, find a contact or add a reminder. Automatic actions start off. Once enabled, the assistant can create reminders and events automatically. Review each private lookup and handoff to another app separately. Approved lookup results can go to your gateway. Only enable this for a gateway you trust.
 
 MetaClaw is an independent client. Gateway hosting and AI service are separate. Your providers may charge for usage. Check important answers and actions for accuracy.
 ```

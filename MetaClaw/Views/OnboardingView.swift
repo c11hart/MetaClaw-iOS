@@ -254,10 +254,6 @@ struct OnboardingView: View {
                         .background(Color(.tertiarySystemFill))
                         .clipShape(RoundedRectangle(cornerRadius: 10))
 
-                    // A private address has no usable certificate, so it
-                    // connects in the clear. Legitimate on a home LAN, but it
-                    // must never be silent: the token and everything in the
-                    // conversation cross the wire readable.
                     if OpenClawService.usesCleartextTransport(s.gatewayAddress) {
                         Label(
                             "Use HTTPS when possible. An unencrypted local connection exposes your token and conversations to others on the network. Remote gateways require HTTPS.",
@@ -276,7 +272,7 @@ struct OnboardingView: View {
                     // label sits under the 4.5:1 contrast minimum, and this
                     // line is the only place the accepted address formats are
                     // spelled out.
-                    Text("Try https://gateway.example.com or 192.168.1.50:18789. Editing the address clears the token field.")
+                    Text("TLS is the default except on loopback. Try https://gateway.example.com. For an unencrypted local gateway, enter http:// or ws:// explicitly. Editing the address clears the token field.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -305,6 +301,9 @@ struct OnboardingView: View {
             }
             .padding(.horizontal, 24)
 
+            GatewayStorageNotice(settings: settings)
+                .padding(.horizontal, 24)
+
             // Why it failed, in its own row rather than inside the button's
             // label. Settings shows the same reason the same way.
             if case .error(let msg) = openClawService.connectionState {
@@ -329,6 +328,7 @@ struct OnboardingView: View {
                 // Reads the stored token: a pasted one is committed first, and
                 // an emptied field is asked about before anything is tested.
                 guard tokenEditor.commit(to: settings) != .awaitingRemovalConfirmation else { return }
+                guard settings.canReviewGatewaySharing else { return }
                 if settings.sharingNeedsReview, let scope = settings.sharingScope {
                     sharingReview = scope
                     return

@@ -225,6 +225,9 @@ final class MetaClawUITests: XCTestCase {
     /// defaults: the name page's placeholder name, no gateway, no token.
     @MainActor
     private func onboardedApp(arguments: [String] = []) -> XCUIApplication {
+        // The launch matrix also exercises landscape and can leave the
+        // simulator rotated. Keep the interactive walkthroughs reproducible.
+        XCUIDevice.shared.orientation = .portrait
         // Normally there is no prompt. Handle an SDK or system interruption
         // only when it obstructs an interaction, without granting access.
         let monitor = addUIInterruptionMonitor(withDescription: "Decline permissions") { alert in
