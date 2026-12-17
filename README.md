@@ -4,11 +4,13 @@
 
 # MetaClaw for iOS
 
+**[Try the HUD demo on metaclawapp.com](https://metaclawapp.com/)** to see simulated lens replies in your browser. No glasses or Xcode required.
+
 Talk to your own [OpenClaw](https://docs.openclaw.ai/) assistant from your iPhone or ask about what you see through compatible Meta glasses. For example, with **Photos with voice questions** enabled, start a stream, point the camera at a plant label and ask how often to water it. Hear the answer on your phone or read it on a supported lens display.
 
 **Build from source in Xcode.** MetaClaw is an independent iOS client. It is unaffiliated with Meta, OpenClaw and other projects with a similar name. You supply the gateway and model. You can try a scripted conversation in the simulator without an account, keys or glasses. App Store distribution is on hold pending [Meta SDK guidance](docs/META-REVIEW.md).
 
-[Try the demo](#try-the-simulator-demo) · [Connect OpenClaw](#connect-a-gateway) · [Set up glasses](#run-on-an-iphone-with-glasses) · [Privacy](PRIVACY.md) · [Contribute](CONTRIBUTING.md)
+[iOS simulator demo](#try-the-simulator-demo) · [Connect OpenClaw](#connect-a-gateway) · [Set up glasses](#run-on-an-iphone-with-glasses) · [Privacy](PRIVACY.md) · [Contribute](CONTRIBUTING.md)
 
 <p align="center">
   <img src="docs/media/welcome.png" width="30%" alt="MetaClaw welcome screen">
